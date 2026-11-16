@@ -7,7 +7,7 @@
 
 ## 실행 (EP03)
 
-Releases `ep03`의 `DemoEtcher-ep03.zip`을 `C:\Demo\ironfa-demo\DemoEtcher`에 풀고 `DemoEtcher.exe`를 실행합니다.
+Releases `ep03`의 `DemoEtcher-ep03.zip`을 `C:\Demo\demo-ironfa\DemoEtcher`에 풀고 `DemoEtcher.exe`를 실행합니다.
 IronGEM(127.0.0.1:5001)이 먼저 떠 있어야 합니다. IronStudio에 EP03 설정(SV 1001~1003 · ECV 2001, `docs/ep03.md`)이 있어야 값이 호스트로 나갑니다.
 
 | 영역 | 내용 |

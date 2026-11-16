@@ -5,12 +5,12 @@ IronGEM에 HSMS로 접속해 SECS 메시지를 주고받고, 오간 메시지를
 
 ## 실행
 
-**바로 실행(권장)** — 레포 **Releases**의 `DemoHost-ep04-win-x64.zip`을 받아 `C:\Demo\ironfa-demo`에 풀고 `DemoHost.exe`를 실행합니다. (.NET 설치 불필요)
+**바로 실행(권장)** — 레포 **Releases**의 `DemoHost-ep04-win-x64.zip`을 받아 `C:\Demo\demo-ironfa`에 풀고 `DemoHost.exe`를 실행합니다. (.NET 설치 불필요)
 
 **직접 빌드** — .NET 8 SDK 또는 Visual Studio 2022(17.8 이상, .NET 데스크톱 개발)
 
 ```
-cd C:\Demo\ironfa-demo
+cd C:\Demo\demo-ironfa
 dotnet run --project src\DemoHost
 ```
 

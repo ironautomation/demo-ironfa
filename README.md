@@ -1,4 +1,4 @@
-# ironfa-demo
+# demo-ironfa
 
 **IronFA 입문** 유튜브 강좌의 실습 레포입니다.
 가상 식각 장비 **DemoEtcher**와 실습 호스트 **DemoHost**로 SECS/GEM 통신을 처음부터 끝까지 따라 합니다.
@@ -22,11 +22,13 @@
 
 ```
 cd C:\Demo
-git clone https://github.com/ironautomation/ironfa-demo.git
+git clone https://github.com/ironautomation/demo-ironfa.git
 ```
 
-git이 없으면 **Code › Download ZIP**으로 받아 `C:\Demo`에 풀고, 폴더 이름 `ironfa-demo-main`을 `ironfa-demo`로 바꿉니다.
+git이 없으면 **Code › Download ZIP**으로 받아 `C:\Demo`에 풀고, 폴더 이름 `demo-ironfa-main`을 `demo-ironfa`로 바꿉니다.
 특정 회차 상태로 받으려면 해당 태그(`ep01` …)를 고릅니다.
+
+> 레포 이름이 `ironfa-demo`에서 `demo-ironfa`로 바뀌었습니다. EP01–EP05 영상에는 예전 이름(`ironfa-demo`, `C:\Demo\ironfa-demo`)이 나오며, 예전 주소도 이 레포로 자동 연결됩니다.
 
 ## 회차와 태그
 
