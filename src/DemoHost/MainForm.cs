@@ -55,6 +55,15 @@ public sealed class MainForm : Form
     private readonly Button _btnS2F41 = ScenarioButton("S2F41  원격 명령");
     private readonly Label _lblEp05 = new() { AutoSize = true, ForeColor = Color.FromArgb(120, 60, 160), Padding = new Padding(6, 6, 0, 0), Text = "HCACK 0 수행함 · 1 없는 명령 · 2 지금은 할 수 없음 · 3 파라미터 오류 · 4 받았음(끝나면 이벤트)" };
 
+    // EP06 · 300mm 캐리어(E87)
+    private readonly Button _btnEp06Setup = ScenarioButton("EP06 이벤트 준비");
+    private readonly NumericUpDown _numPtn = new() { Minimum = 1, Maximum = 9, Value = 1, Width = 50 };
+    private readonly TextBox _txtCarrierId = new() { Width = 110, Text = "FOUP001" };
+    private readonly Button _btnProceed = ScenarioButton("S3F17  ProceedWithCarrier");
+    private readonly Button _btnCancel = ScenarioButton("S3F17  CancelCarrier");
+    private readonly Label _lblEp06 = new() { AutoSize = true, ForeColor = Color.FromArgb(120, 60, 160), Padding = new Padding(6, 6, 0, 0), Text = "CAACK 0 수행함 · 1 없는 명령 · 2 지금은 할 수 없음 · 3 데이터 오류 · 5 지금 상태에서는 안 됨" };
+    private readonly Label _lblEp06Setup = new() { AutoSize = true, ForeColor = Color.DimGray, Padding = new Padding(6, 9, 0, 0), Text = Messages.Ep06Summary };
+
     private readonly Label _lblEp04 = new() { AutoSize = true, ForeColor = Color.FromArgb(120, 60, 160), Padding = new Padding(6, 6, 0, 0) };
 
     private readonly TabControl _tabs = new() { Dock = DockStyle.Fill };
@@ -81,7 +90,7 @@ public sealed class MainForm : Form
 
     public MainForm()
     {
-        Text = "DemoHost — IronFA 입문 실습 호스트 (ep05)";
+        Text = "DemoHost — IronFA 입문 실습 호스트 (ep06)";
         Font = new Font("Malgun Gothic", 10F);
         ClientSize = new Size(1180, 820);
         StartPosition = FormStartPosition.CenterScreen;
@@ -109,6 +118,9 @@ public sealed class MainForm : Form
         _btnS5F3Off.Click += async (_, _) => await SendAsync(() => Messages.S5F3(false, _txtAlid.Text));
         _lblEp04.Text = Messages.Ep04Summary;
         _btnS2F41.Click += async (_, _) => await SendAsync(() => Messages.S2F41(_txtRcmd.Text, _txtCp.Text));
+        _btnEp06Setup.Click += async (_, _) => await SetupEp06EventsAsync();
+        _btnProceed.Click += async (_, _) => await SendAsync(() => Messages.S3F17("ProceedWithCarrier", _txtCarrierId.Text, (int)_numPtn.Value));
+        _btnCancel.Click += async (_, _) => await SendAsync(() => Messages.S3F17("CancelCarrier", _txtCarrierId.Text, (int)_numPtn.Value));
         _txtEcids.TextChanged += (_, _) => SyncEcvFormat();
         _cmbEcvFormat.Items.AddRange(Messages.ValueFormats);
         _cmbEcvFormat.SelectedItem = "F4";
@@ -180,6 +192,18 @@ public sealed class MainForm : Form
         rc.Controls.AddRange(new Control[] { Caption("RCMD"), _txtRcmd, Caption("파라미터"), _txtCp, _btnS2F41, _lblEp05 });
         rc.SetFlowBreak(_btnS2F41, true);
         _tabs.TabPages.Add(Page("EP05 · 원격 명령", rc));
+
+        // 2-4) 시나리오(EP06): 캐리어 이벤트를 받을 준비 → 장비가 기다리면 S3F17로 진행 · 취소.
+        var ca = Flow();
+        ca.Controls.AddRange(new Control[]
+        {
+            _btnEp06Setup, _lblEp06Setup,
+            Caption("PTN"), _numPtn, Caption("CARRIERID"), _txtCarrierId, _btnProceed, _btnCancel,
+            _lblEp06,
+        });
+        ca.SetFlowBreak(_lblEp06Setup, true);
+        ca.SetFlowBreak(_btnCancel, true);
+        _tabs.TabPages.Add(Page("EP06 · 캐리어", ca));
         _tabs.SelectedIndex = _tabs.TabPages.Count - 1;
         root.Controls.Add(_tabs, 0, 1);
 
@@ -378,6 +402,19 @@ public sealed class MainForm : Form
         await SendAsync(Messages.S2F33DeleteAll);
     }
 
+    /// <summary>
+    /// EP06 이벤트 준비: 리포트를 모두 지우고(EP04 리포트도 함께 다시) 정의 → 링크 → 켜기를 한 번에 보냅니다.
+    /// 메시지 하나하나는 EP04에서 본 S2F33 · S2F35 · S2F37과 같습니다.
+    /// </summary>
+    private async Task SetupEp06EventsAsync()
+    {
+        await ClearReportsAsync();
+        await SendAsync(() => Messages.S2F33Define(Messages.Ep04Reports.Concat(Messages.Ep06Reports)));
+        await SendAsync(() => Messages.S2F35Link(Messages.Ep04Links.Concat(Messages.Ep06Links)));
+        var ceids = Messages.Ep04Links.Concat(Messages.Ep06Links).Select(l => l.Ceid.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+        await SendAsync(() => Messages.S2F37(true, ceids));
+    }
+
     private async Task SendCeidEnableAsync(bool enable)
     {
         IReadOnlyList<string> ceids = Messages.ParseIds(_txtCeids.Text);
@@ -467,7 +504,7 @@ public sealed class MainForm : Form
         {
             _btnS1F13, _btnS1F1, _btnS1F15, _btnS1F17, _btnS1F11, _btnS1F3, _btnS2F29, _btnS2F13, _btnS2F15,
             _btnReportClear, _btnS2F33, _btnS2F35, _btnS2F37On, _btnS2F37Off, _btnS5F3On, _btnS5F3Off,
-            _btnS2F41,
+            _btnS2F41, _btnEp06Setup, _btnProceed, _btnCancel,
         })
         {
             b.Enabled = on;

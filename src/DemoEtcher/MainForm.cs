@@ -9,7 +9,7 @@ using IronGEM.Connector;
 namespace DemoEtcher
 {
     /// <summary>
-    /// DemoEtcher 화면: 위쪽 IronGEM 연결 상태 · 가운데 챔버(값 + 그래프) · 운전 버튼 · 아래 장비 로그.
+    /// DemoEtcher 화면: 위쪽 IronGEM 연결 상태 · 로드포트 2개(EP06) · 챔버(값 + 그래프) · 운전 버튼 · 아래 장비 로그.
     /// </summary>
     public sealed class MainForm : Form
     {
@@ -37,16 +37,26 @@ namespace DemoEtcher
         private readonly Label _lblAlarm = StateLabel();
         private bool _ending;
 
+        // 로드포트(EP06): LP1 웨이퍼 25장 · LP2 13장
+        private readonly LoadPort[] _ports = { new LoadPort(1, 25), new LoadPort(2, 13) };
+        private readonly LoadPortView[] _portViews = new LoadPortView[2];
+
+        /// <summary>장비 동작 시간(초) — 실제 장비의 ID 읽기 · 매핑 · 언도킹을 흉내 냅니다.</summary>
+        public const int IdReadMs = 1500;
+        public const int MappingMs = 2500;
+        public const int UndockMs = 1500;
+
         // 아래: 로그
         private readonly ListBox _log = new ListBox { Dock = DockStyle.Fill, Font = new Font("Consolas", 9.5F), IntegralHeight = false };
 
         public MainForm()
         {
-            Text = "DemoEtcher — IronFA 입문 실습 장비 (ep05)";
+            Text = "DemoEtcher — IronFA 입문 실습 장비 (ep06)";
             Font = new Font("Malgun Gothic", 10F);
-            ClientSize = new Size(640, 520);
+            // EP06부터 로드포트가 생겨 창이 커졌습니다: 화면 오른쪽 절반(DemoHost는 왼쪽 절반).
+            ClientSize = new Size(940, 980);
             StartPosition = FormStartPosition.Manual;
-            Location = new Point(1260, 510);
+            Location = new Point(965, 0);
 
             BuildLayout();
 
@@ -57,6 +67,8 @@ namespace DemoEtcher
                 : $"ECV 2001 맞추기 실패 (코드 {result}) — IronStudio에 ECV 2001이 있는지 확인하세요");
             _gem.RemoteCommandReceived += OnRemoteCommand;                 // EP05: S2F41 → 판단 → HCACK
             _gem.CommandAccepted += async (rcmd, _) => await RunCommandAsync(rcmd); // S2F42를 보낸 뒤 실제 동작
+            _gem.CarrierActionReceived += OnCarrierAction;                  // EP06: S3F17 → 판단 → CAACK
+            _gem.CarrierActionAccepted += async (action, ptn) => await RunCarrierActionAsync(action, ptn); // S3F18을 보낸 뒤 상태 전이
             _gem.Logged += Log;
             _btnProcess.Click += async (_, __) => await StartProcessAsync();
             _chkFault.CheckedChanged += (_, __) =>
@@ -162,6 +174,131 @@ namespace DemoEtcher
             }
         }
 
+        // ---- 캐리어 (EP06 · SEMI E87) ------------------------------------------------
+        // 장비가 상태를 바꿀 때마다 이벤트를 올립니다. 호스트가 할 일(ID 확인 · 슬롯맵 확인)이 생기면
+        // WAITING FOR HOST에서 멈추고 S3F17을 기다립니다 — 호스트가 답하기 전에는 다음 단계로 가지 않습니다.
+
+        /// <summary>작업자가 FOUP을 올림 → TRANSFER BLOCKED → (ID 읽기) → ID WAITING FOR HOST.</summary>
+        private async Task PlaceCarrierAsync(LoadPort port, string tagId)
+        {
+            if (string.IsNullOrWhiteSpace(tagId))
+            {
+                Log($"LP{port.PortId}: 캐리어 ID를 적어 주세요");
+                return;
+            }
+            if (!port.Place(tagId))
+            {
+                Log($"LP{port.PortId}: 이미 캐리어가 있습니다");
+                return;
+            }
+            await ReportCarrierAsync(port, EquipmentGem.CEID_TransferBlocked, "FOUP 올라옴 · 로드포트 TRANSFER BLOCKED");
+
+            await Task.Delay(IdReadMs);                                   // RFID 읽는 중
+            if (port.ReadId())
+            {
+                await ReportCarrierAsync(port, EquipmentGem.CEID_IdWaitingForHost, $"캐리어 ID '{port.CarrierId}' 읽음 · ID WAITING FOR HOST — 호스트 확인(S3F17)을 기다립니다");
+            }
+        }
+
+        /// <summary>작업자가 FOUP을 내림 → READY TO LOAD.</summary>
+        private async Task RemoveCarrierAsync(LoadPort port)
+        {
+            var id = port.CarrierId;
+            if (!port.Remove())
+            {
+                Log($"LP{port.PortId}: READY TO UNLOAD일 때만 내릴 수 있습니다");
+                return;
+            }
+            await ReportCarrierAsync(port, EquipmentGem.CEID_ReadyToLoad, $"FOUP '{id}' 내림 · 로드포트 READY TO LOAD");
+        }
+
+        // 여기서는 '지금 받아들일 수 있는가'만 판단해 CAACK을 돌려줍니다. 상태는 S3F18을 보낸 뒤에 바꿉니다.
+        private CarrierReply OnCarrierAction(string action, string carrierId, int ptn)
+        {
+            Log($"캐리어 명령 S3F17 받음: {action} · 캐리어 '{carrierId}' · 포트 {ptn}");
+
+            if (action != "ProceedWithCarrier" && action != "CancelCarrier")
+            {
+                return new CarrierReply(EquipmentGem.CAACK_InvalidCommand, "unsupported CARRIERACTION");
+            }
+            if (ptn < 1 || ptn > _ports.Length)
+            {
+                Log($"  → 포트 {ptn}은 없음");
+                return new CarrierReply(EquipmentGem.CAACK_InvalidData, "invalid PTN");
+            }
+            var port = _ports[ptn - 1];
+            if (!port.HasCarrier || port.IdStatus == CarrierIdStatus.IdNotRead)
+            {
+                Log($"  → LP{ptn}에 ID를 읽은 캐리어가 없음");
+                return new CarrierReply(EquipmentGem.CAACK_InvalidState, "no carrier at port");
+            }
+            if (!string.Equals(port.CarrierId, carrierId, StringComparison.Ordinal))
+            {
+                Log($"  → 캐리어 ID가 다름 (포트 위 '{port.CarrierId}')");
+                return new CarrierReply(EquipmentGem.CAACK_InvalidData, "CARRIERID mismatch");
+            }
+            var allowed = action == "ProceedWithCarrier"
+                ? port.WaitingForHost
+                : port.CanCancel;
+            if (!allowed)
+            {
+                Log($"  → 지금 상태({LoadPort.Text(port.IdStatus)} · {LoadPort.Text(port.MapStatus)})에서는 할 수 없음");
+                return new CarrierReply(EquipmentGem.CAACK_InvalidState, "invalid state");
+            }
+            return new CarrierReply(EquipmentGem.CAACK_Done, "");
+        }
+
+        private async Task RunCarrierActionAsync(string action, int ptn)
+        {
+            var port = _ports[ptn - 1];
+            if (action == "ProceedWithCarrier")
+            {
+                switch (port.Proceed())
+                {
+                    case CarrierStep.IdVerified:
+                        await ReportCarrierAsync(port, EquipmentGem.CEID_IdVerificationOk, "호스트가 ID 확인 · ID VERIFICATION OK → 매핑 시작");
+                        await Task.Delay(MappingMs);                      // 문 열고 슬롯 매핑 중
+                        if (port.ReadSlotMap())
+                        {
+                            await ReportCarrierAsync(port, EquipmentGem.CEID_SlotMapWaitingForHost, $"슬롯맵 읽음 {port.SlotMap} · SLOT MAP WAITING FOR HOST — 호스트 확인(S3F17)을 기다립니다");
+                        }
+                        break;
+                    case CarrierStep.SlotMapVerified:
+                        await ReportCarrierAsync(port, EquipmentGem.CEID_SlotMapVerificationOk, "호스트가 슬롯맵 확인 · SLOT MAP VERIFICATION OK → 캐리어 준비 끝(다음은 Process Job)");
+                        break;
+                }
+                return;
+            }
+
+            var step = port.Cancel();
+            switch (step)
+            {
+                case CarrierStep.IdFailed:
+                    await ReportCarrierAsync(port, EquipmentGem.CEID_IdVerificationFailed, "호스트가 캐리어 취소 · ID VERIFICATION FAILED");
+                    break;
+                case CarrierStep.SlotMapFailed:
+                    await ReportCarrierAsync(port, EquipmentGem.CEID_SlotMapVerificationFailed, "호스트가 캐리어 취소 · SLOT MAP VERIFICATION FAILED");
+                    break;
+                case CarrierStep.Canceled:
+                    Log($"LP{port.PortId}: 호스트가 캐리어 취소 — 내보냅니다");
+                    break;
+                default:
+                    return;
+            }
+            await Task.Delay(UndockMs);                                   // 문 닫고 언도킹 중
+            if (port.MakeReadyToUnload())
+            {
+                await ReportCarrierAsync(port, EquipmentGem.CEID_ReadyToUnload, "로드포트 READY TO UNLOAD — FOUP을 내릴 수 있습니다");
+            }
+        }
+
+        private async Task ReportCarrierAsync(LoadPort port, int ceid, string text)
+        {
+            ShowPorts();
+            var result = await _gem.ReportCarrierEventAsync(_chamber, port, ceid);
+            Log($"LP{port.PortId}: {text} → 이벤트 CEID {ceid} ({ResultText(result)})");
+        }
+
         // ---- 알람 (EP04) -----------------------------------------------------------
         private async Task ReportOverTempAsync(bool set)
         {
@@ -200,15 +337,32 @@ namespace DemoEtcher
         // ---- 화면 ----------------------------------------------------------------
         private void BuildLayout()
         {
-            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Padding = new Padding(6) };
+            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, Padding = new Padding(6) };
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // 로드포트(EP06)
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 96));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 230));
 
             var gem = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
             gem.Controls.AddRange(new Control[] { _lblLink, _lblComm, _lblControl });
             root.Controls.Add(Group("IronGEM", gem), 0, 0);
+
+            // EP06: 로드포트 두 개를 나란히
+            var ports = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, AutoSize = true };
+            ports.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            ports.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            for (var i = 0; i < _ports.Length; i++)
+            {
+                var port = _ports[i];
+                var view = new LoadPortView(port, $"FOUP00{port.PortId}");
+                view.PlaceClicked += async tag => await PlaceCarrierAsync(port, tag);
+                view.RemoveClicked += async () => await RemoveCarrierAsync(port);
+                view.FaultChanged += on => Log(on ? $"LP{port.PortId}: 슬롯 7 이중 슬롯 시뮬레이션 켬 — 다음 매핑에서 슬롯 7 = 4" : $"LP{port.PortId}: 이중 슬롯 시뮬레이션 끔");
+                _portViews[i] = view;
+                ports.Controls.Add(view, i, 0);
+            }
+            root.Controls.Add(Group("로드포트 (E87)", ports), 0, 1);
 
             var values = new TableLayoutPanel { Dock = DockStyle.Left, ColumnCount = 2, AutoSize = true, Padding = new Padding(0, 4, 12, 0) };
             values.Controls.Add(Caption("챔버 온도 (1001)"), 0, 0);
@@ -227,13 +381,13 @@ namespace DemoEtcher
             var chamber = new Panel { Dock = DockStyle.Fill };
             chamber.Controls.Add(_trend);
             chamber.Controls.Add(values);
-            root.Controls.Add(Group("챔버", chamber), 0, 1);
+            root.Controls.Add(Group("챔버", chamber), 0, 2);
 
             var run = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
             run.Controls.AddRange(new Control[] { _btnProcess, _chkFault, _lblAlarm });
-            root.Controls.Add(Group("운전", run), 0, 2);
+            root.Controls.Add(Group("운전", run), 0, 3);
 
-            root.Controls.Add(Group("장비 로그", _log), 0, 3);
+            root.Controls.Add(Group("장비 로그", _log), 0, 4);
             Controls.Add(root);
         }
 
@@ -248,7 +402,16 @@ namespace DemoEtcher
             _lblCount.Text = _chamber.ProcessCount.ToString(CultureInfo.InvariantCulture);
             _btnProcess.Enabled = _chamber.ProcessState == Chamber.Idle;
             ShowAlarm();
+            ShowPorts();
             _trend.Add(_chamber.Temperature, _chamber.Setpoint);
+        }
+
+        private void ShowPorts()
+        {
+            foreach (var view in _portViews)
+            {
+                view?.ShowState();
+            }
         }
 
         private void ShowAlarm()

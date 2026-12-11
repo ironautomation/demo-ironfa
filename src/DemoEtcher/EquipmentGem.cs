@@ -11,8 +11,8 @@ namespace DemoEtcher
     /// DemoEtcher와 IronGEM 사이의 연결 — 장비 프로그램에서 IronGEM.Connector를 쓰는 곳은 이 파일 하나입니다.
     ///   ① 연결: 이벤트 등록 → Initialize → Start
     ///   ② 올리기: SV · DVVAL(SetVariable) · 이벤트(SetEvent) · 알람(SetAlarm · ClearAlarm)
-    ///   ③ 받기: 호스트의 ECV 변경 요청(GEMReqChangeECV) · 원격 명령 S2F41(GEMUserMsgReceived)
-    /// 번호는 IronStudio에서 만든 번호와 같아야 합니다(docs/ep03.md · ep04.md · ep05.md).
+    ///   ③ 받기: 호스트의 ECV 변경 요청(GEMReqChangeECV) · 원격 명령 S2F41 · 캐리어 명령 S3F17(GEMUserMsgReceived)
+    /// 번호는 IronStudio에서 만든 번호와 같아야 합니다(docs/ep03.md · ep04.md · ep05.md · ep06.md).
     /// </summary>
     public sealed class EquipmentGem
     {
@@ -26,6 +26,30 @@ namespace DemoEtcher
         public const int CEID_ProcessStarted = 3001;
         public const int CEID_ProcessCompleted = 3002;
         public const int ALID_OverTemp = 5001;       // ALCD 2(장비 안전) · Chamber over temperature
+
+        // ---- EP06 · 300mm 캐리어 (SEMI E87) ----------------------------------------
+        // 이벤트에 실을 값(DVVAL) — 이벤트 직전에 올립니다. 포트 두 개가 같은 VID를 씁니다(어느 포트인지는 PortID).
+        public const int DV_PortID = 1201;           // DVVAL U1 — 포트 번호 PTN
+        public const int DV_CarrierID = 1202;        // DVVAL ASCII — 읽은 캐리어 ID
+        public const int DV_SlotMap = 1203;          // DVVAL ASCII — 슬롯 1 → 25 (1 빈 슬롯 · 3 정상 · 4 이중)
+        // 상태가 바뀔 때마다 이벤트 하나 (E87 상태 전이)
+        public const int CEID_ReadyToLoad = 3101;            // 로드포트 → READY TO LOAD (FOUP을 내림)
+        public const int CEID_TransferBlocked = 3102;        // 로드포트 → TRANSFER BLOCKED (FOUP이 올라옴)
+        public const int CEID_IdWaitingForHost = 3103;       // 캐리어 ID → WAITING FOR HOST (ID를 읽음)
+        public const int CEID_IdVerificationOk = 3104;       // 캐리어 ID → ID VERIFICATION OK
+        public const int CEID_IdVerificationFailed = 3105;   // 캐리어 ID → ID VERIFICATION FAILED
+        public const int CEID_SlotMapWaitingForHost = 3106;  // 슬롯맵 → WAITING FOR HOST (매핑 끝)
+        public const int CEID_SlotMapVerificationOk = 3107;  // 슬롯맵 → SLOT MAP VERIFICATION OK
+        public const int CEID_SlotMapVerificationFailed = 3108; // 슬롯맵 → SLOT MAP VERIFICATION FAILED
+        public const int CEID_ReadyToUnload = 3109;          // 로드포트 → READY TO UNLOAD (내보낼 준비 끝)
+
+        // ---- S3F18 CAACK (SEMI E87) ---------------------------------------------
+        public const int CAACK_Done = 0;             // 수행했음
+        public const int CAACK_InvalidCommand = 1;   // 없는 명령(CARRIERACTION)
+        public const int CAACK_CannotNow = 2;        // 지금은 할 수 없음
+        public const int CAACK_InvalidData = 3;      // 데이터 오류(포트 번호 · 캐리어 ID)
+        public const int CAACK_WillComplete = 4;     // 받았음 — 끝나면 이벤트로 알림
+        public const int CAACK_InvalidState = 5;     // 거절 — 지금 상태에서는 할 수 없는 명령
 
         // ---- S2F42 HCACK (SEMI E5) ----------------------------------------------
         public const int HCACK_Done = 0;             // 수행했음
@@ -54,6 +78,15 @@ namespace DemoEtcher
 
         /// <summary>S2F42를 보낸 뒤 — HCACK이 0 또는 4이면 여기서 실제 동작을 시작합니다.</summary>
         public event Action<string, int> CommandAccepted;
+
+        /// <summary>
+        /// 호스트의 캐리어 명령(S3F17, EP06). 인수: CARRIERACTION · CARRIERID · PTN. 반환값: S3F18의 CAACK과 오류 설명.
+        /// S2F41과 같은 규칙 — 판단만 하고 곧바로 돌려주세요. 상태를 바꾸고 이벤트를 올리는 일은 S3F18을 보낸 뒤(CarrierActionAccepted).
+        /// </summary>
+        public event Func<string, string, int, CarrierReply> CarrierActionReceived;
+
+        /// <summary>S3F18을 보낸 뒤 — CAACK이 0이면 여기서 상태를 바꾸고 이벤트를 올립니다. 인수: CARRIERACTION · PTN.</summary>
+        public event Action<string, int> CarrierActionAccepted;
 
         /// <summary>장비 로그용 한 줄.</summary>
         public event Action<string> Logged;
@@ -194,6 +227,11 @@ namespace DemoEtcher
         // 장비 프로그램이 켜져 있지 않으면 IronGEM이 대신 HCACK 2(지금은 할 수 없음)로 답합니다.
         private void OnUserMsgReceived(int stream, int function)
         {
+            if (stream == 3 && function == 17)
+            {
+                OnCarrierAction();   // EP06: S3F17 — IronStudio에서 사용자 정의 메시지로 등록해야 여기로 옵니다
+                return;
+            }
             if (stream != 2 || function != 41)
             {
                 Logged?.Invoke($"S{stream}F{function} 받음 — 이 장비는 처리하지 않습니다");
@@ -249,6 +287,92 @@ namespace DemoEtcher
             _ => "장비 고유 코드",
         };
 
+        // ---- 캐리어 명령 S3F17 (EP06 · SEMI E87) ----------------------------------
+        // IronGEM 기본 메시지 정의에는 S3(캐리어)가 없습니다. IronStudio SECS Message에서 S3F17 · S3F18을
+        // '사용자 정의'로 등록하면 IronGEM이 형식만 검사하고 장비 프로그램으로 넘깁니다(config/ep06.md).
+        // 캐리어 상태 모델은 장비 프로그램이 들고 있으므로, 받아들일지 판단하고 S3F18을 만드는 것도 장비 몫입니다.
+        private void OnCarrierAction()
+        {
+            // S3F17 <L [5] <U2 DATAID> <A CARRIERACTION> <A CARRIERID> <U1 PTN> <L [n] <L [2] <A CATTRID> CATTRDATA>…>>
+            _proxy.GetNextItem();                                   // L [5]
+            _proxy.GetNextItem();                                   // DATAID
+            var action = _proxy.GetNextItem()?.Value ?? "";         // CARRIERACTION
+            var carrierId = (_proxy.GetNextItem()?.Value ?? "").Trim(); // CARRIERID
+            int.TryParse(_proxy.GetNextItem()?.Value ?? "0", NumberStyles.Integer, CultureInfo.InvariantCulture, out var ptn); // PTN
+            // 이 장비는 캐리어 속성(CATTRID)을 쓰지 않습니다 — 목록은 읽지 않고 둡니다.
+
+            var reply = CarrierActionReceived?.Invoke(action, carrierId, ptn) ?? new CarrierReply(CAACK_InvalidCommand, "");
+            var result = SendS3F18(reply);
+            Logged?.Invoke($"S3F17 {action} · {carrierId} · 포트 {ptn} → S3F18 CAACK {reply.Caack} ({CaackText(reply.Caack)}) 보냄 (결과 {result})");
+
+            if (result == IronGEMProxy.SUCCESS && reply.Caack == CAACK_Done)
+            {
+                CarrierActionAccepted?.Invoke(action, ptn); // 응답을 먼저 보내고, 상태 전이 · 이벤트는 그다음에
+            }
+        }
+
+        // S3F18 <L [2] <U1 CAACK> <L [n] <L [2] <U2 ERRCODE> <A ERRTEXT>>>> — 수락이면 오류 목록은 비웁니다.
+        private int SendS3F18(CarrierReply reply)
+        {
+            _proxy.MakeMsg(3, 18);
+            using (_proxy.BeginListScope())
+            {
+                _proxy.AddItem("CAACK", reply.Caack.ToString(CultureInfo.InvariantCulture), SecsFormat.U1);
+                using (_proxy.BeginListScope())
+                {
+                    if (reply.Caack != CAACK_Done && reply.Caack != CAACK_WillComplete && !string.IsNullOrEmpty(reply.ErrorText))
+                    {
+                        using (_proxy.BeginListScope())
+                        {
+                            _proxy.AddItem("ERRCODE", reply.Caack.ToString(CultureInfo.InvariantCulture), SecsFormat.U2);
+                            _proxy.AddItem("ERRTEXT", reply.ErrorText, SecsFormat.ASCII);
+                        }
+                    }
+                }
+            }
+            return _proxy.SendUserMsg(3, 18);
+        }
+
+        /// <summary>
+        /// 캐리어 이벤트를 알립니다(EP06). 이벤트에 실을 값 — 포트 · 캐리어 ID · 슬롯맵 — 을 DVVAL로 먼저 올리고 SetEvent.
+        /// 포트 두 개가 같은 DVVAL을 쓰므로, 두 포트의 이벤트가 섞이지 않게 _gate 안에서 '값 → 이벤트'를 한 번에 합니다.
+        /// </summary>
+        public Task<int> ReportCarrierEventAsync(Chamber chamber, LoadPort port, int ceid)
+        {
+            var dv = new Dictionary<int, string>
+            {
+                [DV_PortID] = port.PortId.ToString(CultureInfo.InvariantCulture),
+                [DV_CarrierID] = port.CarrierId,
+                [DV_SlotMap] = port.SlotMap,
+            };
+            return ReportEventAsync(chamber, ceid, dv);
+        }
+
+        public static string CaackText(int caack) => caack switch
+        {
+            CAACK_Done => "수행했음",
+            CAACK_InvalidCommand => "없는 명령",
+            CAACK_CannotNow => "지금은 할 수 없음",
+            CAACK_InvalidData => "데이터 오류",
+            CAACK_WillComplete => "받았음 · 끝나면 이벤트로 알림",
+            CAACK_InvalidState => "지금 상태에서는 할 수 없음",
+            _ => "장비 고유 코드",
+        };
+
         // 창을 닫을 때 Stop()을 부르지 않습니다 — Stop()은 IronGEM의 호스트 통신 서비스까지 멈춥니다.
+    }
+
+    /// <summary>S3F18에 담을 응답: CAACK과 (거절일 때) 오류 설명.</summary>
+    public sealed class CarrierReply
+    {
+        public CarrierReply(int caack, string errorText)
+        {
+            Caack = caack;
+            ErrorText = errorText ?? string.Empty;
+        }
+
+        public int Caack { get; }
+
+        public string ErrorText { get; }
     }
 }

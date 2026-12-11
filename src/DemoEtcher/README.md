@@ -48,6 +48,21 @@ IronStudio에 SV 1004 ProcessCount(UINT4)를 추가합니다. 호스트가 `S2F4
 - IronGEM은 S2F41을 형식만 검사하고 넘깁니다(`GEMUserMsgReceived(2, 41)`). 장비는 `GetNextItem`으로 읽고, `MakeMsg(2, 42)` · `AddItem` · `SendUserMsg(2, 42)`로 답합니다.
 - **응답을 먼저 보내고 동작을 시작합니다** — 그래야 호스트가 S2F42(HCACK 4)를 S6F11(3001)보다 먼저 받습니다.
 
+## EP06 — 로드포트 · 캐리어 (SEMI E87)
+
+창이 화면 오른쪽 절반(940 × 980)으로 커지고 **로드포트 LP1 · LP2**가 생깁니다. IronStudio 설정은 `config/ep06.md`(S3F17 · S3F18 사용자 정의 · DVVAL 1201 ~ 1203 · CEID 3101 ~ 3109).
+
+| 로드포트 칸 | 내용 |
+|---|---|
+| 로드포트 | READY TO LOAD · TRANSFER BLOCKED · READY TO UNLOAD |
+| 캐리어 ID · ID 상태 | ID NOT READ · WAITING FOR HOST · ID VERIFICATION OK / FAILED |
+| 슬롯맵 상태 · 25칸 | SLOT MAP NOT READ · WAITING FOR HOST · VERIFICATION OK / FAILED · 파랑 = 웨이퍼 · 흰색 = 빈 슬롯 · 빨강 = 이중 |
+| [FOUP 올리기] · [FOUP 내리기] · 슬롯 7 이중 | 작업자(OHT) 동작 · 매핑 이상 시뮬레이션 |
+
+- 상태 모델은 `LoadPort.cs`(IronGEM과 무관), 판단과 순서는 `MainForm.cs`, IronGEM과의 통로는 여전히 `EquipmentGem.cs` 하나입니다.
+- 호스트 S3F17 → IronGEM(사용자 정의 메시지라 형식만 검사) → `GEMUserMsgReceived(3, 17)` → 판단 → **S3F18을 먼저 보내고** 상태를 바꾼 뒤 이벤트.
+- 이벤트 직전에 DVVAL 1201 PortID · 1202 CarrierID · 1203 SlotMap을 올립니다(`ReportCarrierEventAsync`).
+
 ## 직접 빌드
 
 Visual Studio 2022 또는 .NET SDK. NuGet 패키지 `IronAutomation.IronGEM.Connector`를 씁니다.

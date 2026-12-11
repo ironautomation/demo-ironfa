@@ -44,6 +44,8 @@ internal static class Messages
         [(2, 42)] = "Host Command Acknowledge",
         [(2, 37)] = "Enable/Disable Event Report",
         [(2, 38)] = "Enable/Disable Event Report Acknowledge",
+        [(3, 17)] = "Carrier Action Request",
+        [(3, 18)] = "Carrier Action Acknowledge",
         [(5, 1)] = "Alarm Report Send",
         [(5, 2)] = "Alarm Report Acknowledge",
         [(5, 3)] = "Enable/Disable Alarm Send",
@@ -146,24 +148,29 @@ internal static class Messages
     public static SecsMessage S2F33DeleteAll() => new(2, 33) { Name = NameOf(2, 33), SecsItem = L(DataId(), L()) };
 
     /// <summary>S2F33 W — 리포트 정의: &lt;L DATAID &lt;L &lt;L RPTID &lt;L VID…&gt;&gt;…&gt;&gt;.</summary>
-    public static SecsMessage S2F33Define()
+    public static SecsMessage S2F33Define() => S2F33Define(Ep04Reports);
+
+    public static SecsMessage S2F33Define(IEnumerable<(ushort Rptid, ushort[] Vids)> reports)
     {
-        foreach (var r in Ep04Reports)
+        var list = reports.ToArray();
+        foreach (var r in list)
         {
             DefinedReports[r.Rptid] = r.Vids;
         }
         return new(2, 33)
         {
             Name = NameOf(2, 33),
-            SecsItem = L(DataId(), L(Ep04Reports.Select(r => L(U2(r.Rptid), L(r.Vids.Select(v => U2(v)).ToArray()))).ToArray())),
+            SecsItem = L(DataId(), L(list.Select(r => L(U2(r.Rptid), L(r.Vids.Select(v => U2(v)).ToArray()))).ToArray())),
         };
     }
 
     /// <summary>S2F35 W — 이벤트 링크: &lt;L DATAID &lt;L &lt;L CEID &lt;L RPTID…&gt;&gt;…&gt;&gt;.</summary>
-    public static SecsMessage S2F35Link() => new(2, 35)
+    public static SecsMessage S2F35Link() => S2F35Link(Ep04Links);
+
+    public static SecsMessage S2F35Link(IEnumerable<(uint Ceid, ushort[] Rptids)> links) => new(2, 35)
     {
         Name = NameOf(2, 35),
-        SecsItem = L(DataId(), L(Ep04Links.Select(l => L(U4(l.Ceid), L(l.Rptids.Select(r => U2(r)).ToArray()))).ToArray())),
+        SecsItem = L(DataId(), L(links.Select(l => L(U4(l.Ceid), L(l.Rptids.Select(r => U2(r)).ToArray()))).ToArray())),
     };
 
     /// <summary>S2F37 W — 이벤트 켜기 · 끄기: &lt;L CEED &lt;L CEID…&gt;&gt;. CEID 목록이 비면 전부.</summary>
@@ -189,6 +196,35 @@ internal static class Messages
         return new(2, 41) { Name = NameOf(2, 41), SecsItem = L(A((rcmd ?? string.Empty).Trim()), L(cps)) };
     }
 
+    // ---- 호스트 → 장비 (EP06 · 300mm 캐리어 · SEMI E87) -----------------------
+    // 장비는 캐리어 상태가 바뀔 때마다 이벤트(3101 ~ 3109)를 올리고, 호스트가 확인해야 할 때는
+    // WAITING FOR HOST에서 기다립니다. 호스트는 S3F17로 '진행(ProceedWithCarrier)' 또는 '취소(CancelCarrier)'를 보냅니다.
+
+    /// <summary>EP06 리포트: 모든 캐리어 이벤트에 포트 · 캐리어 ID, 매핑 이벤트에는 슬롯맵까지.</summary>
+    public static readonly (ushort Rptid, ushort[] Vids)[] Ep06Reports =
+    {
+        (4101, new ushort[] { 1201, 1202 }),        // 캐리어: 포트 · 캐리어 ID
+        (4102, new ushort[] { 1201, 1202, 1203 }),  // 캐리어 + 슬롯맵
+    };
+
+    /// <summary>EP06 이벤트(E87 상태 전이) — 3106(매핑 끝)만 슬롯맵 리포트.</summary>
+    public static readonly (uint Ceid, ushort[] Rptids)[] Ep06Links =
+        Enumerable.Range(3101, 9).Select(c => ((uint)c, new ushort[] { (ushort)(c == 3106 ? 4102 : 4101) })).ToArray();
+
+    public static string Ep06Summary =>
+        "리포트 4101 = 1201 1202 · 4102 = 1201 1202 1203      링크 3101 ~ 3109 → 4101 (3106만 4102)";
+
+    /// <summary>
+    /// S3F17 W — 캐리어 명령: &lt;L [5] DATAID CARRIERACTION CARRIERID PTN &lt;L [0]&gt;&gt;.
+    /// IronGEM 기본 정의에는 S3이 없으므로 IronStudio에서 사용자 정의 메시지로 등록해야 장비 프로그램까지 갑니다(config/ep06.md).
+    /// DATAID는 IronGEM Data Item Dictionary에 맞춰 U2로 보냅니다. 캐리어 속성(CATTRID) 목록은 비웁니다.
+    /// </summary>
+    public static SecsMessage S3F17(string action, string carrierId, int ptn) => new(3, 17)
+    {
+        Name = NameOf(3, 17),
+        SecsItem = L(DataId(), A(action), A((carrierId ?? string.Empty).Trim()), U1((byte)ptn), L()),
+    };
+
     /// <summary>S5F3 W — 알람 켜기 · 끄기: &lt;L ALED ALID&gt;. ALED 128(비트 8) = 켜기, 0 = 끄기.</summary>
     public static SecsMessage S5F3(bool enable, string alid) => new(5, 3)
     {
@@ -206,6 +242,9 @@ internal static class Messages
         ["1002"] = "ChamberPressure",
         ["1003"] = "ProcessState",
         ["1101"] = "ProcessTime",
+        ["1201"] = "PortID",
+        ["1202"] = "CarrierID",
+        ["1203"] = "SlotMap",
     };
 
     private static readonly Dictionary<long, string> CeidNames = new()
@@ -216,6 +255,24 @@ internal static class Messages
         [103] = "ECVChanged",
         [3001] = "ProcessStarted",
         [3002] = "ProcessCompleted",
+        [3101] = "ReadyToLoad",
+        [3102] = "TransferBlocked",
+        [3103] = "IDWaitingForHost",
+        [3104] = "IDVerificationOK",
+        [3105] = "IDVerificationFailed",
+        [3106] = "SlotMapWaitingForHost",
+        [3107] = "SlotMapVerificationOK",
+        [3108] = "SlotMapVerificationFailed",
+        [3109] = "ReadyToUnload",
+    };
+
+    /// <summary>EP06 캐리어 이벤트를 받은 뒤 호스트가 할 일(로그 안내).</summary>
+    private static readonly Dictionary<long, string> CeidHints = new()
+    {
+        [3103] = "호스트 차례: ID를 확인하고 S3F17 ProceedWithCarrier 또는 CancelCarrier",
+        [3106] = "호스트 차례: 슬롯맵을 확인하고 S3F17 ProceedWithCarrier 또는 CancelCarrier",
+        [3107] = "캐리어 준비 끝 — 다음은 Process Job(EP07)",
+        [3109] = "FOUP을 내릴 수 있음(작업자 · OHT)",
     };
 
     private static readonly string[] AlarmCategories =
@@ -404,6 +461,33 @@ internal static class Messages
                         _ => $"HCACK {hcack} = 거부(장비 고유 코드)",
                     };
                 }
+                case (3, 18):
+                {
+                    var caack = m.SecsItem?[0].FirstValueOrDefault<byte>(255);
+                    var text = caack switch
+                    {
+                        0 => "CAACK 0 = 수행했음",
+                        1 => "CAACK 1 = 거부 — 장비가 모르는 CARRIERACTION",
+                        2 => "CAACK 2 = 거부 — 지금은 할 수 없음",
+                        3 => "CAACK 3 = 거부 — 데이터 오류(포트 번호 · 캐리어 ID)",
+                        4 => "CAACK 4 = 받았음 — 끝나면 이벤트로 알림",
+                        5 => "CAACK 5 = 거부 — 지금 상태에서는 할 수 없는 명령",
+                        6 => "CAACK 6 = 수행했지만 오류 있음",
+                        _ => $"CAACK {caack}",
+                    };
+                    var errors = m.SecsItem is { Count: >= 2 } r ? r[1] : null;
+                    if (errors is { Count: > 0 })
+                    {
+                        for (var i = 0; i < errors.Count; i++)
+                        {
+                            if (errors[i].Count >= 2)
+                            {
+                                text += $"\n{Indent}ERRCODE {ValueText(errors[i][0])} · {ValueText(errors[i][1])}";
+                            }
+                        }
+                    }
+                    return text;
+                }
                 case (9, 1):
                     return "S9F1 = Device ID가 서로 다릅니다. 호스트와 장비의 Device ID를 맞추세요";
                 case (9, 3):
@@ -464,8 +548,18 @@ internal static class Messages
                 {
                     text += text == "1" ? " (Processing)" : text == "0" ? " (Idle)" : string.Empty;
                 }
+                if (vid == "1203" && text.Length == 25)
+                {
+                    var wafers = text.Count(ch => ch == '3');
+                    var bad = Enumerable.Range(0, 25).Where(k => text[k] is '4' or '5').Select(k => k + 1).ToArray();
+                    text += $"  (슬롯 1→25 · 웨이퍼 {wafers}장{(bad.Length > 0 ? $" · ⚠ 이상 슬롯 {string.Join(",", bad)}" : string.Empty)})";
+                }
                 sb.Append($"\n{Indent}  {label} = {text}");
             }
+        }
+        if (CeidHints.TryGetValue(ceid, out var hint))
+        {
+            sb.Append($"\n{Indent}★ {hint}");
         }
         return sb.ToString();
     }
