@@ -46,6 +46,10 @@ internal static class Messages
         [(2, 38)] = "Enable/Disable Event Report Acknowledge",
         [(3, 17)] = "Carrier Action Request",
         [(3, 18)] = "Carrier Action Acknowledge",
+        [(14, 9)] = "Create Object Request",
+        [(14, 10)] = "Create Object Acknowledge",
+        [(16, 11)] = "PRJobCreateEnh",
+        [(16, 12)] = "PRJobCreateEnh Acknowledge",
         [(5, 1)] = "Alarm Report Send",
         [(5, 2)] = "Alarm Report Acknowledge",
         [(5, 3)] = "Enable/Disable Alarm Send",
@@ -225,6 +229,109 @@ internal static class Messages
         SecsItem = L(DataId(), A(action), A((carrierId ?? string.Empty).Trim()), U1((byte)ptn), L()),
     };
 
+    // ---- 호스트 → 장비 (EP07 · 300mm 잡 · SEMI E40 · E94) -----------------------
+    // 캐리어 준비가 끝나면(3107) 호스트는 '무엇을 할지'를 잡으로 보냅니다.
+    //   Process Job(S16F11) = 어떤 캐리어의 어떤 슬롯을 어떤 레시피로
+    //   Control Job(S14F9, ObjType "ControlJob") = Process Job 묶음 · 순서 · 쓸 캐리어. StartMethod TRUE면 바로 시작.
+    // IronGEM 기본 정의에도 S16F11 · S14F9가 있지만, 장비 프로그램이 판단하도록 사용자 정의로 다시 등록합니다(config/ep07.md).
+
+    /// <summary>EP07 리포트: 모든 잡 이벤트에 Process Job ID · Control Job ID · 끝낸 웨이퍼 수.</summary>
+    public static readonly (ushort Rptid, ushort[] Vids)[] Ep07Reports =
+    {
+        (4201, new ushort[] { 1301, 1302, 1303 }),
+    };
+
+    /// <summary>EP07 이벤트: Process Job 3201 ~ 3204 · Control Job 3211 ~ 3214 → 리포트 4201.</summary>
+    public static readonly (uint Ceid, ushort[] Rptids)[] Ep07Links =
+        new uint[] { 3201, 3202, 3203, 3204, 3211, 3212, 3213, 3214 }.Select(c => (c, new ushort[] { 4201 })).ToArray();
+
+    public static string Ep07Summary =>
+        "EP04 · EP06 리포트 + 4201 = 1301 1302 1303      링크 3201 ~ 3204 · 3211 ~ 3214 → 4201";
+
+    /// <summary>
+    /// S16F11 W — Process Job 만들기:
+    /// &lt;L [7] DATAID PRJOBID &lt;B MF 0x0D&gt; &lt;L &lt;L CARRIERID &lt;L SLOTID…&gt;&gt;&gt; &lt;L [3] &lt;U1 1&gt; RCPSPEC &lt;L&gt;&gt; &lt;BOOLEAN TRUE&gt; &lt;L&gt;&gt;.
+    /// MF 13 = 캐리어 단위 자재 · PRRECIPEMETHOD 1 = 레시피만 · PRPROCESSSTART TRUE = 준비되면 바로 시작 · PRPAUSEEVENT 없음.
+    /// </summary>
+    public static SecsMessage S16F11(string prJobId, string carrierId, IReadOnlyList<byte> slots, string recipe) => new(16, 11)
+    {
+        Name = NameOf(16, 11),
+        SecsItem = L(
+            DataId(),
+            A((prJobId ?? string.Empty).Trim()),
+            B(0x0D),
+            L(L(A((carrierId ?? string.Empty).Trim()), L(slots.Select(x => U1(x)).ToArray()))),
+            L(U1(1), A((recipe ?? string.Empty).Trim()), L()),
+            Item.Boolean(true),
+            L()),
+    };
+
+    /// <summary>
+    /// S14F9 W — Control Job 만들기: &lt;L [3] OBJSPEC "" OBJTYPE "ControlJob" &lt;L 속성…&gt;&gt;.
+    /// 속성: ObjID · ProcessingCtrlSpec(Process Job 목록) · CarrierInputSpec · MtrlOutSpec(비움) · ProcessOrderMgmt 3(목록 순서) · StartMethod TRUE(자동 시작).
+    /// </summary>
+    public static SecsMessage S14F9(string ctrlJobId, string prJobId, string carrierId) => new(14, 9)
+    {
+        Name = NameOf(14, 9),
+        SecsItem = L(
+            A(string.Empty),
+            A("ControlJob"),
+            L(
+                L(A("ObjID"), A((ctrlJobId ?? string.Empty).Trim())),
+                L(A("ProcessingCtrlSpec"), L(L(A((prJobId ?? string.Empty).Trim()), L(), L()))),
+                L(A("CarrierInputSpec"), L(A((carrierId ?? string.Empty).Trim()))),
+                L(A("MtrlOutSpec"), L()),
+                L(A("ProcessOrderMgmt"), U1(3)),
+                L(A("StartMethod"), Item.Boolean(true)))),
+    };
+
+    /// <summary>"1-25" · "1 2 3" · "1-5,7" → 슬롯 번호.</summary>
+    public static IReadOnlyList<byte> ParseSlots(string text)
+    {
+        var slots = new List<byte>();
+        foreach (var part in ParseIds(text))
+        {
+            var range = part.Split('-', StringSplitOptions.TrimEntries);
+            var from = byte.Parse(range[0], CultureInfo.InvariantCulture);
+            var to = range.Length > 1 ? byte.Parse(range[1], CultureInfo.InvariantCulture) : from;
+            for (var x = from; x <= to; x++)
+            {
+                slots.Add(x);
+            }
+        }
+        return slots;
+    }
+
+    /// <summary>
+    /// 캐리어 이벤트 3103 · 3106(호스트 차례)이면 포트 · 캐리어 ID를 꺼냅니다 — EP07 '캐리어 자동 확인'용.
+    /// 리포트 4101 · 4102의 앞 두 값이 1201 PortID · 1202 CarrierID입니다.
+    /// </summary>
+    public static bool TryCarrierWait(SecsMessage m, out int ptn, out string carrierId)
+    {
+        ptn = 0;
+        carrierId = string.Empty;
+        try
+        {
+            if (m.S != 6 || m.F != 11 || m.SecsItem is not { Count: >= 3 } item)
+            {
+                return false;
+            }
+            var ceid = ValueText(item[1]);
+            if (ceid is not ("3103" or "3106") || item[2].Count == 0 || item[2][0][1].Count < 2)
+            {
+                return false;
+            }
+            var values = item[2][0][1];
+            ptn = int.Parse(ValueText(values[0]), CultureInfo.InvariantCulture);
+            carrierId = ValueText(values[1]);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     /// <summary>S5F3 W — 알람 켜기 · 끄기: &lt;L ALED ALID&gt;. ALED 128(비트 8) = 켜기, 0 = 끄기.</summary>
     public static SecsMessage S5F3(bool enable, string alid) => new(5, 3)
     {
@@ -245,6 +352,9 @@ internal static class Messages
         ["1201"] = "PortID",
         ["1202"] = "CarrierID",
         ["1203"] = "SlotMap",
+        ["1301"] = "PRJobID",
+        ["1302"] = "CtrlJobID",
+        ["1303"] = "WafersDone",
     };
 
     private static readonly Dictionary<long, string> CeidNames = new()
@@ -264,6 +374,14 @@ internal static class Messages
         [3107] = "SlotMapVerificationOK",
         [3108] = "SlotMapVerificationFailed",
         [3109] = "ReadyToUnload",
+        [3201] = "PJQueued",
+        [3202] = "PJSettingUp",
+        [3203] = "PJProcessing",
+        [3204] = "PJProcessComplete",
+        [3211] = "CJQueued",
+        [3212] = "CJSelected",
+        [3213] = "CJExecuting",
+        [3214] = "CJCompleted",
     };
 
     /// <summary>EP06 캐리어 이벤트를 받은 뒤 호스트가 할 일(로그 안내).</summary>
@@ -271,7 +389,10 @@ internal static class Messages
     {
         [3103] = "호스트 차례: ID를 확인하고 S3F17 ProceedWithCarrier 또는 CancelCarrier",
         [3106] = "호스트 차례: 슬롯맵을 확인하고 S3F17 ProceedWithCarrier 또는 CancelCarrier",
-        [3107] = "캐리어 준비 끝 — 다음은 Process Job(EP07)",
+        [3107] = "캐리어 준비 끝 — 이제 Process Job(S16F11)을 만들 수 있음",
+        [3201] = "Process Job이 장비에 생김 — Control Job(S14F9)으로 묶으면 시작",
+        [3204] = "Process Job 끝 — 처리한 웨이퍼 수는 1303",
+        [3214] = "Control Job 끝 — 장비가 캐리어를 내보냄(3109)",
         [3109] = "FOUP을 내릴 수 있음(작업자 · OHT)",
     };
 
@@ -488,6 +609,22 @@ internal static class Messages
                     }
                     return text;
                 }
+                case (16, 12):
+                {
+                    // <L [2] PRJOBID <L [2] ACKA <L <L ERRCODE ERRTEXT>…>>>
+                    var ok = m.SecsItem![1][0].FirstValueOrDefault<bool>(false);
+                    var text = ok
+                        ? $"ACKA TRUE = Process Job '{ValueText(m.SecsItem[0])}' 만들었음"
+                        : $"ACKA FALSE = 거절 — Process Job '{ValueText(m.SecsItem[0])}'를 만들지 않음";
+                    return text + JobErrors(m.SecsItem[1].Count >= 2 ? m.SecsItem[1][1] : null);
+                }
+                case (14, 10):
+                {
+                    // <L [3] OBJSPEC <L 속성…> <L [2] OBJACK <L <L ERRCODE ERRTEXT>…>>>
+                    var objack = m.SecsItem![2][0].FirstValueOrDefault<byte>(255);
+                    var text = objack == 0 ? "OBJACK 0 = 만들었음" : $"OBJACK {objack} = 거절 — 만들지 않음";
+                    return text + JobErrors(m.SecsItem[2].Count >= 2 ? m.SecsItem[2][1] : null);
+                }
                 case (9, 1):
                     return "S9F1 = Device ID가 서로 다릅니다. 호스트와 장비의 Device ID를 맞추세요";
                 case (9, 3):
@@ -508,6 +645,36 @@ internal static class Messages
     }
 
     private const string Indent = "             ";
+
+    /// <summary>잡 메시지의 오류 목록 &lt;L &lt;L ERRCODE ERRTEXT&gt;…&gt; — ERRCODE는 SEMI E5 표.</summary>
+    private static string JobErrors(Item? errors)
+    {
+        if (errors is not { Count: > 0 })
+        {
+            return string.Empty;
+        }
+        var sb = new StringBuilder();
+        for (var i = 0; i < errors.Count; i++)
+        {
+            if (errors[i].Count < 2)
+            {
+                continue;
+            }
+            var code = ValueText(errors[i][0]);
+            var meaning = code switch
+            {
+                "2" => "모르는 객체 종류",
+                "3" => "없는 대상",
+                "4" => "모르는 속성",
+                "7" => "값이 잘못됨",
+                "11" => "이미 있는 ID",
+                "17" => "지금 상태에서는 할 수 없음",
+                _ => "장비 정의",
+            };
+            sb.Append($"\n{Indent}ERRCODE {code}({meaning}) · {ValueText(errors[i][1])}");
+        }
+        return sb.ToString();
+    }
 
     /// <summary>S6F11: &lt;L DATAID CEID &lt;L &lt;L RPTID &lt;L V…&gt;&gt;…&gt;&gt;</summary>
     private static string? ExplainEvent(Item? item)

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using IronGEM.Connector;
@@ -9,7 +10,7 @@ using IronGEM.Connector;
 namespace DemoEtcher
 {
     /// <summary>
-    /// DemoEtcher 화면: 위쪽 IronGEM 연결 상태 · 로드포트 2개(EP06) · 챔버(값 + 그래프) · 운전 버튼 · 아래 장비 로그.
+    /// DemoEtcher 화면: 위쪽 IronGEM 연결 상태 · 로드포트 2개(EP06) · 잡(EP07) · 챔버(값 + 그래프) · 운전 버튼 · 아래 장비 로그.
     /// </summary>
     public sealed class MainForm : Form
     {
@@ -46,12 +47,24 @@ namespace DemoEtcher
         public const int MappingMs = 2500;
         public const int UndockMs = 1500;
 
+        // 잡(EP07): Process Job · Control Job — 장비가 들고 있는 상태 모델
+        private readonly JobQueue _jobs = new JobQueue();
+        private readonly Label _lblPj = StateLabel();
+        private readonly Label _lblCj = StateLabel();
+        private bool _runningJob;
+        private ProcessJob _shownPj;
+        private ControlJob _shownCj;
+
+        /// <summary>장비 동작 시간(초) — 셋업(레시피 · 챔버 준비) · 웨이퍼 한 장 처리.</summary>
+        public const int SetupMs = 1500;
+        public const int WaferMs = 1000;
+
         // 아래: 로그
         private readonly ListBox _log = new ListBox { Dock = DockStyle.Fill, Font = new Font("Consolas", 9.5F), IntegralHeight = false };
 
         public MainForm()
         {
-            Text = "DemoEtcher — IronFA 입문 실습 장비 (ep06)";
+            Text = "DemoEtcher — IronFA 입문 실습 장비 (ep07)";
             Font = new Font("Malgun Gothic", 10F);
             // EP06부터 로드포트가 생겨 창이 커졌습니다: 화면 오른쪽 절반(DemoHost는 왼쪽 절반).
             ClientSize = new Size(940, 980);
@@ -69,6 +82,10 @@ namespace DemoEtcher
             _gem.CommandAccepted += async (rcmd, _) => await RunCommandAsync(rcmd); // S2F42를 보낸 뒤 실제 동작
             _gem.CarrierActionReceived += OnCarrierAction;                  // EP06: S3F17 → 판단 → CAACK
             _gem.CarrierActionAccepted += async (action, ptn) => await RunCarrierActionAsync(action, ptn); // S3F18을 보낸 뒤 상태 전이
+            _gem.ProcessJobCreateRequested += OnProcessJobCreate;           // EP07: S16F11 → 판단 → ACKA
+            _gem.ProcessJobCreated += async id => await ReportJobAsync(EquipmentGem.CEID_PJQueued, _jobs.FindProcessJob(id), null, $"Process Job '{id}' 만듦 · QUEUED");
+            _gem.ControlJobCreateRequested += OnControlJobCreate;           // EP07: S14F9 → 판단 → OBJACK
+            _gem.ControlJobCreated += async id => await RunControlJobsAsync(id);
             _gem.Logged += Log;
             _btnProcess.Click += async (_, __) => await StartProcessAsync();
             _chkFault.CheckedChanged += (_, __) =>
@@ -96,6 +113,7 @@ namespace DemoEtcher
             Load += (_, __) =>
             {
                 ShowChamber();
+                ShowJobs();
                 ShowGemState();
                 var result = _gem.Connect("127.0.0.1", 5001);
                 Log(result == IronGEMProxy.SUCCESS
@@ -154,9 +172,9 @@ namespace DemoEtcher
                 Log("  → 제어 상태가 REMOTE가 아님 — 호스트 명령은 REMOTE에서만 받습니다");
                 return EquipmentGem.HCACK_CannotNow;               // 2 = 지금은 할 수 없음
             }
-            if (_chamber.ProcessState == Chamber.Processing)
+            if (_chamber.ProcessState == Chamber.Processing || _jobs.Active != null)
             {
-                Log("  → 이미 공정 중");
+                Log("  → 이미 공정 중(또는 잡 처리 중)");
                 return EquipmentGem.HCACK_CannotNow;
             }
             if (parameters.Count > 0)
@@ -299,6 +317,169 @@ namespace DemoEtcher
             Log($"LP{port.PortId}: {text} → 이벤트 CEID {ceid} ({ResultText(result)})");
         }
 
+        // ---- 잡 (EP07 · SEMI E40 · E94) ------------------------------------------------
+        // 호스트는 '무엇을 할지'를 잡으로 보냅니다: Process Job(S16F11) = 자재 + 레시피, Control Job(S14F9) = 잡 묶음 · 순서.
+        // 받아들일지는 장비가 판단합니다 — 자재가 정말 로드포트 위에 있고 확인이 끝났는지는 장비만 압니다.
+
+        // S16F11: 여기서는 판단만 하고 곧바로 돌려줍니다(null = 수락). 이벤트는 S16F12를 보낸 뒤에.
+        private JobError OnProcessJobCreate(PrJobRequest req)
+        {
+            Log($"Process Job S16F11 받음: '{req.Id}' · 캐리어 {string.Join(",", req.Carriers)} · 슬롯 {SlotText(req.Slots)} · 레시피 '{req.Recipe}'");
+
+            JobError error = null;
+            if (req.Mf != 13)
+            {
+                error = new JobError(JobQueue.ERR_InvalidAttributeValue, "MF must be 13 (carrier)");
+            }
+            else if (req.Carriers.Count != 1)
+            {
+                error = new JobError(JobQueue.ERR_InvalidAttributeValue, "one carrier per job");
+            }
+            else if (req.RecipeMethod != 1 || string.IsNullOrWhiteSpace(req.Recipe))
+            {
+                error = new JobError(JobQueue.ERR_InvalidAttributeValue, "recipe");
+            }
+            else if (!req.AutoStart)
+            {
+                error = new JobError(JobQueue.ERR_InvalidAttributeValue, "PRPROCESSSTART must be TRUE");
+            }
+            else
+            {
+                // 자재 확인: 이 캐리어가 로드포트 위에 있고, ID · 슬롯맵 확인이 끝났고, 슬롯에 웨이퍼가 있는가
+                var job = new ProcessJob(req.Id, req.Carriers[0], req.Slots.ToArray(), req.Recipe);
+                error = _jobs.TryCreateProcessJob(job, _ports);
+                if (error == null)
+                {
+                    PortOf(job).InJob = true;   // 잡이 끝날 때까지 이 캐리어는 취소 · 반출하지 않음
+                }
+            }
+            if (error != null)
+            {
+                Log($"  → 거절: ERRCODE {error.Code} {error.Text}");
+            }
+            ShowJobs();
+            return error;
+        }
+
+        // S14F9: Control Job으로 묶을 Process Job이 모두 있는지 판단합니다.
+        private JobError OnControlJobCreate(CtrlJobRequest req)
+        {
+            Log($"Control Job S14F9 받음: '{req.Id}' · Process Job {string.Join(",", req.PrJobIds)} · 캐리어 {string.Join(",", req.Carriers)}");
+
+            if (!req.AutoStart)
+            {
+                return Reject(new JobError(JobQueue.ERR_InvalidAttributeValue, "StartMethod must be TRUE"));
+            }
+            foreach (var id in req.PrJobIds)
+            {
+                var pj = _jobs.FindProcessJob(id);
+                if (pj != null && !req.Carriers.Contains(pj.CarrierId))
+                {
+                    return Reject(new JobError(JobQueue.ERR_InvalidAttributeValue, $"carrier {pj.CarrierId} not in CarrierInputSpec"));
+                }
+            }
+            var error = _jobs.TryCreateControlJob(req.Id, req.PrJobIds, req.Carriers, out _);
+            return error == null ? null : Reject(error);
+
+            JobError Reject(JobError e)
+            {
+                Log($"  → 거절: ERRCODE {e.Code} {e.Text}");
+                return e;
+            }
+        }
+
+        /// <summary>
+        /// Control Job 실행: QUEUED → SELECTED → EXECUTING → (Process Job마다 SETTING UP → PROCESSING → PROCESS COMPLETE)
+        /// → COMPLETED → 캐리어 반출(READY TO UNLOAD). 상태가 바뀔 때마다 이벤트 하나.
+        /// </summary>
+        private async Task RunControlJobsAsync(string createdId)
+        {
+            var created = _jobs.ControlJobs.FirstOrDefault(c => c.Id == createdId);
+            await ReportJobAsync(EquipmentGem.CEID_CJQueued, null, created, $"Control Job '{createdId}' 만듦 · QUEUED");
+            if (_runningJob)
+            {
+                return;   // 앞의 잡이 끝나면 차례로 처리합니다
+            }
+            _runningJob = true;
+            try
+            {
+                ControlJob cj;
+                while ((cj = _jobs.ControlJobs.FirstOrDefault(c => c.State == ControlJobState.Queued)) != null)
+                {
+                    await RunControlJobAsync(cj);
+                }
+            }
+            finally
+            {
+                _runningJob = false;
+                ShowJobs();
+            }
+        }
+
+        private async Task RunControlJobAsync(ControlJob cj)
+        {
+            cj.Select();
+            await ReportJobAsync(EquipmentGem.CEID_CJSelected, null, cj, $"Control Job '{cj.Id}' SELECTED");
+            cj.Execute();                                                // StartMethod TRUE — 바로 시작
+            await ReportJobAsync(EquipmentGem.CEID_CJExecuting, null, cj, $"Control Job '{cj.Id}' EXECUTING");
+
+            foreach (var pj in cj.Jobs)
+            {
+                var port = PortOf(pj);
+                pj.SettingUp();
+                await ReportJobAsync(EquipmentGem.CEID_PJSettingUp, pj, cj, $"Process Job '{pj.Id}' SETTING UP · 레시피 '{pj.Recipe}' 준비");
+                await Task.Delay(SetupMs);                               // 레시피 내려받기 · 챔버 준비
+                pj.StartProcessing();
+                await ReportJobAsync(EquipmentGem.CEID_PJProcessing, pj, cj, $"Process Job '{pj.Id}' PROCESSING");
+
+                foreach (var slot in pj.Slots)
+                {
+                    port.MarkSlot(slot, 'P');
+                    _chamber.StartProcess();
+                    ShowChamber();
+                    ShowJobs();
+                    await Task.Delay(WaferMs);                           // 웨이퍼 한 장 식각
+                    _chamber.EndProcess();
+                    port.MarkSlot(slot, 'D');
+                    pj.WaferDone();
+                    ShowChamber();
+                    ShowJobs();
+                }
+                Log($"Process Job '{pj.Id}': 웨이퍼 {pj.Done}장 처리 끝");
+
+                pj.Complete();
+                await ReportJobAsync(EquipmentGem.CEID_PJProcessComplete, pj, cj, $"Process Job '{pj.Id}' PROCESS COMPLETE · {pj.Done}장");
+            }
+
+            cj.Complete();
+            await ReportJobAsync(EquipmentGem.CEID_CJCompleted, null, cj, $"Control Job '{cj.Id}' COMPLETED");
+            _jobs.Remove(cj);                                            // 끝난 잡은 사라집니다
+            ShowJobs();
+
+            // 처리가 끝난 캐리어는 내보냅니다(EP06의 READY TO UNLOAD)
+            foreach (var port in _ports.Where(p => p.InJob && cj.Carriers.Contains(p.CarrierId)))
+            {
+                port.InJob = false;
+                await Task.Delay(UndockMs);                              // 문 닫고 언도킹 중
+                if (port.MakeReadyToUnload())
+                {
+                    await ReportCarrierAsync(port, EquipmentGem.CEID_ReadyToUnload, "처리 끝 · 로드포트 READY TO UNLOAD — FOUP을 내릴 수 있습니다");
+                }
+            }
+        }
+
+        private async Task ReportJobAsync(int ceid, ProcessJob pj, ControlJob cj, string text)
+        {
+            ShowJobs();
+            var result = await _gem.ReportJobEventAsync(_chamber, ceid, pj?.Id ?? cj?.Jobs.FirstOrDefault()?.Id, cj?.Id, pj?.Done ?? 0);
+            Log($"{text} → 이벤트 CEID {ceid} ({ResultText(result)})");
+        }
+
+        private LoadPort PortOf(ProcessJob pj) => _ports.First(p => p.CarrierId == pj.CarrierId && p.HasCarrier);
+
+        private static string SlotText(IReadOnlyList<int> slots)
+            => slots.Count == 0 ? "-" : slots.Count > 3 && slots.Last() - slots.First() == slots.Count - 1 ? $"{slots.First()}~{slots.Last()}" : string.Join(",", slots);
+
         // ---- 알람 (EP04) -----------------------------------------------------------
         private async Task ReportOverTempAsync(bool set)
         {
@@ -337,12 +518,13 @@ namespace DemoEtcher
         // ---- 화면 ----------------------------------------------------------------
         private void BuildLayout()
         {
-            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, Padding = new Padding(6) };
+            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, Padding = new Padding(6) };
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // 로드포트(EP06)
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // 잡(EP07)
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 230));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 210));
 
             var gem = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
             gem.Controls.AddRange(new Control[] { _lblLink, _lblComm, _lblControl });
@@ -364,6 +546,11 @@ namespace DemoEtcher
             }
             root.Controls.Add(Group("로드포트 (E87)", ports), 0, 1);
 
+            // EP07: 잡 두 줄
+            var jobs = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, FlowDirection = FlowDirection.TopDown };
+            jobs.Controls.AddRange(new Control[] { _lblPj, _lblCj });
+            root.Controls.Add(Group("잡 (E40 Process Job · E94 Control Job)", jobs), 0, 2);
+
             var values = new TableLayoutPanel { Dock = DockStyle.Left, ColumnCount = 2, AutoSize = true, Padding = new Padding(0, 4, 12, 0) };
             values.Controls.Add(Caption("챔버 온도 (1001)"), 0, 0);
             values.SetColumnSpan(values.GetControlFromPosition(0, 0), 2);
@@ -381,13 +568,13 @@ namespace DemoEtcher
             var chamber = new Panel { Dock = DockStyle.Fill };
             chamber.Controls.Add(_trend);
             chamber.Controls.Add(values);
-            root.Controls.Add(Group("챔버", chamber), 0, 2);
+            root.Controls.Add(Group("챔버", chamber), 0, 3);
 
             var run = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
             run.Controls.AddRange(new Control[] { _btnProcess, _chkFault, _lblAlarm });
-            root.Controls.Add(Group("운전", run), 0, 3);
+            root.Controls.Add(Group("운전", run), 0, 4);
 
-            root.Controls.Add(Group("장비 로그", _log), 0, 4);
+            root.Controls.Add(Group("장비 로그", _log), 0, 5);
             Controls.Add(root);
         }
 
@@ -400,10 +587,34 @@ namespace DemoEtcher
                 ? $"1  Processing  {_chamber.ProcessElapsed:0}/{ProcessSeconds:0} s"
                 : "0  Idle";
             _lblCount.Text = _chamber.ProcessCount.ToString(CultureInfo.InvariantCulture);
-            _btnProcess.Enabled = _chamber.ProcessState == Chamber.Idle;
+            _btnProcess.Enabled = _chamber.ProcessState == Chamber.Idle && _jobs.Active == null;
             ShowAlarm();
             ShowPorts();
             _trend.Add(_chamber.Temperature, _chamber.Setpoint);
+        }
+
+        private void ShowJobs()
+        {
+            // 끝난 잡은 목록에서 사라지지만, 화면에는 마지막 상태(PROCESS COMPLETE · COMPLETED)를 남겨 둡니다.
+            var cj = _jobs.Active ?? _jobs.ControlJobs.FirstOrDefault();
+            var pj = cj?.Jobs.FirstOrDefault(j => j.State == ProcessJobState.SettingUp || j.State == ProcessJobState.Processing)
+                     ?? cj?.Jobs.FirstOrDefault()
+                     ?? _jobs.ProcessJobs.LastOrDefault();
+            if (pj != null && pj != _shownPj && _shownCj != null && !_jobs.ControlJobs.Contains(_shownCj))
+            {
+                _shownCj = null;   // 새 Process Job이 생기면 지난 Control Job 표시는 지움
+            }
+            _shownPj = pj ?? _shownPj;
+            _shownCj = cj ?? _shownCj;
+            pj = _shownPj;
+            cj = _shownCj;
+            SetState(_lblPj,
+                pj == null ? "Process Job: -" : $"Process Job  {pj.Id}   {ProcessJob.Text(pj.State)}   {pj.Done}/{pj.Slots.Count}장   {pj.CarrierId} · {pj.Recipe}",
+                pj == null ? Color.Gainsboro : pj.State == ProcessJobState.Processing ? Color.PaleGreen : pj.State == ProcessJobState.ProcessComplete ? Color.LightSkyBlue : Color.Khaki);
+            SetState(_lblCj,
+                cj == null ? "Control Job: -" : $"Control Job  {cj.Id}   {ControlJob.Text(cj.State)}   Process Job {string.Join(",", cj.Jobs.Select(j => j.Id))}",
+                cj == null ? Color.Gainsboro : cj.State == ControlJobState.Executing ? Color.PaleGreen : cj.State == ControlJobState.Completed ? Color.LightSkyBlue : Color.Khaki);
+            ShowPorts();
         }
 
         private void ShowPorts()

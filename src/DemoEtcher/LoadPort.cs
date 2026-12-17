@@ -49,6 +49,25 @@ namespace DemoEtcher
 
         public const int Slots = 25;
 
+        /// <summary>
+        /// 처리 진행(EP07): 슬롯 1 → 25, 글자 하나가 슬롯 하나. '-' 아직 · 'P' 처리 중 · 'D' 처리 끝.
+        /// 화면 표시용 — 호스트에게는 Process Job 이벤트로 알립니다.
+        /// </summary>
+        public string Progress => new string(_progress);
+
+        private readonly char[] _progress = Enumerable.Repeat('-', Slots).ToArray();
+
+        /// <summary>이 캐리어가 Process Job에 들어가 있음(EP07) — 잡이 끝날 때까지 취소 · 내보내기를 받지 않습니다.</summary>
+        public bool InJob { get; set; }
+
+        public void MarkSlot(int slot, char state)
+        {
+            if (slot >= 1 && slot <= Slots)
+            {
+                _progress[slot - 1] = state;
+            }
+        }
+
         /// <summary>캐리어가 올라와 있는지.</summary>
         public bool HasCarrier => Transfer != TransferState.ReadyToLoad;
 
@@ -56,7 +75,7 @@ namespace DemoEtcher
         public bool WaitingForHost => IdStatus == CarrierIdStatus.WaitingForHost || MapStatus == SlotMapStatus.WaitingForHost;
 
         /// <summary>지금 CancelCarrier를 받을 수 있는지(호스트를 기다리는 중이거나 확인이 끝난 상태).</summary>
-        public bool CanCancel => Transfer == TransferState.TransferBlocked && (WaitingForHost || Ready);
+        public bool CanCancel => Transfer == TransferState.TransferBlocked && !InJob && (WaitingForHost || Ready);
 
         /// <summary>ID와 슬롯맵이 모두 확인됨 — 다음은 Process Job(EP07).</summary>
         public bool Ready => MapStatus == SlotMapStatus.VerificationOk && Transfer == TransferState.TransferBlocked;
@@ -89,6 +108,11 @@ namespace DemoEtcher
             TagId = string.Empty;
             CarrierId = string.Empty;
             SlotMap = string.Empty;
+            InJob = false;
+            for (var i = 0; i < Slots; i++)
+            {
+                _progress[i] = '-';
+            }
             IdStatus = CarrierIdStatus.None;
             MapStatus = SlotMapStatus.None;
             Transfer = TransferState.ReadyToLoad;

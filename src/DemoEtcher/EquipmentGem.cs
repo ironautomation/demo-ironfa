@@ -11,8 +11,9 @@ namespace DemoEtcher
     /// DemoEtcher와 IronGEM 사이의 연결 — 장비 프로그램에서 IronGEM.Connector를 쓰는 곳은 이 파일 하나입니다.
     ///   ① 연결: 이벤트 등록 → Initialize → Start
     ///   ② 올리기: SV · DVVAL(SetVariable) · 이벤트(SetEvent) · 알람(SetAlarm · ClearAlarm)
-    ///   ③ 받기: 호스트의 ECV 변경 요청(GEMReqChangeECV) · 원격 명령 S2F41 · 캐리어 명령 S3F17(GEMUserMsgReceived)
-    /// 번호는 IronStudio에서 만든 번호와 같아야 합니다(docs/ep03.md · ep04.md · ep05.md · ep06.md).
+    ///   ③ 받기: 호스트의 ECV 변경 요청(GEMReqChangeECV) · 원격 명령 S2F41 · 캐리어 명령 S3F17
+    ///          · Process Job S16F11 · Control Job S14F9(GEMUserMsgReceived)
+    /// 번호는 IronStudio에서 만든 번호와 같아야 합니다(docs/ep03.md ~ ep07.md).
     /// </summary>
     public sealed class EquipmentGem
     {
@@ -42,6 +43,26 @@ namespace DemoEtcher
         public const int CEID_SlotMapVerificationOk = 3107;  // 슬롯맵 → SLOT MAP VERIFICATION OK
         public const int CEID_SlotMapVerificationFailed = 3108; // 슬롯맵 → SLOT MAP VERIFICATION FAILED
         public const int CEID_ReadyToUnload = 3109;          // 로드포트 → READY TO UNLOAD (내보낼 준비 끝)
+
+        // ---- EP07 · 300mm 잡 (SEMI E40 Process Job · E94 Control Job) --------------
+        public const int DV_PRJobID = 1301;          // DVVAL ASCII — Process Job ID
+        public const int DV_CtrlJobID = 1302;        // DVVAL ASCII — Control Job ID
+        public const int DV_WafersDone = 1303;       // DVVAL U1 — 이 Process Job에서 끝낸 웨이퍼 수
+        public const int CEID_PJQueued = 3201;           // Process Job → QUEUED (S16F11로 만들어짐)
+        public const int CEID_PJSettingUp = 3202;        // Process Job → SETTING UP
+        public const int CEID_PJProcessing = 3203;       // Process Job → PROCESSING
+        public const int CEID_PJProcessComplete = 3204;  // Process Job → PROCESS COMPLETE
+        public const int CEID_CJQueued = 3211;           // Control Job → QUEUED (S14F9로 만들어짐)
+        public const int CEID_CJSelected = 3212;         // Control Job → SELECTED
+        public const int CEID_CJExecuting = 3213;        // Control Job → EXECUTING
+        public const int CEID_CJCompleted = 3214;        // Control Job → COMPLETED
+
+        /// <summary>
+        /// BOOLEAN 값을 문자열로 넘길 때 쓰는 글자(S16F12 ACKA).
+        /// [확인 필요] IronGEM이 받는 BOOLEAN 문자열 — 리허설에서 S16F12가 S9F7 · 결과 200이면 "1" · "TRUE"로 바꿔 봅니다.
+        /// </summary>
+        public const string BoolTrue = "True";
+        public const string BoolFalse = "False";
 
         // ---- S3F18 CAACK (SEMI E87) ---------------------------------------------
         public const int CAACK_Done = 0;             // 수행했음
@@ -88,6 +109,21 @@ namespace DemoEtcher
         /// <summary>S3F18을 보낸 뒤 — CAACK이 0이면 여기서 상태를 바꾸고 이벤트를 올립니다. 인수: CARRIERACTION · PTN.</summary>
         public event Action<string, int> CarrierActionAccepted;
 
+        /// <summary>
+        /// 호스트의 Process Job 생성(S16F11, EP07). 반환값이 null이면 수락(S16F12 ACKA TRUE), 아니면 거절 이유.
+        /// S2F41 · S3F17과 같은 규칙 — 판단만 하고 곧바로 돌려주세요. 이벤트는 S16F12를 보낸 뒤(ProcessJobCreated).
+        /// </summary>
+        public event Func<PrJobRequest, JobError> ProcessJobCreateRequested;
+
+        /// <summary>S16F12 ACKA TRUE를 보낸 뒤. 인수: PRJOBID.</summary>
+        public event Action<string> ProcessJobCreated;
+
+        /// <summary>호스트의 Control Job 생성(S14F9 ObjType "ControlJob", EP07). 반환값이 null이면 수락(S14F10 OBJACK 0).</summary>
+        public event Func<CtrlJobRequest, JobError> ControlJobCreateRequested;
+
+        /// <summary>S14F10 OBJACK 0을 보낸 뒤. 인수: Control Job ID.</summary>
+        public event Action<string> ControlJobCreated;
+
         /// <summary>장비 로그용 한 줄.</summary>
         public event Action<string> Logged;
 
@@ -105,7 +141,7 @@ namespace DemoEtcher
         public int Connect(string ip = "127.0.0.1", int port = 5001)
         {
             _proxy.GEMReqChangeECV += OnReqChangeEcv;
-            _proxy.GEMUserMsgReceived += OnUserMsgReceived;          // EP05: S2F41
+            _proxy.GEMUserMsgReceived += OnUserMsgReceived;          // EP05: S2F41 · EP06: S3F17 · EP07: S16F11 · S14F9
             _proxy.GEMCommStateChanged += _ => StateChanged?.Invoke();
             _proxy.GEMControlStateChanged += _ => StateChanged?.Invoke();
             _proxy.GEMConnectStateChanged += _ => StateChanged?.Invoke();
@@ -230,6 +266,16 @@ namespace DemoEtcher
             if (stream == 3 && function == 17)
             {
                 OnCarrierAction();   // EP06: S3F17 — IronStudio에서 사용자 정의 메시지로 등록해야 여기로 옵니다
+                return;
+            }
+            if (stream == 16 && function == 11)
+            {
+                OnProcessJobCreate(); // EP07: S16F11 — 사용자 정의로 다시 등록해야 여기로 옵니다(config/ep07.md)
+                return;
+            }
+            if (stream == 14 && function == 9)
+            {
+                OnCreateObject();     // EP07: S14F9 — 사용자 정의로 다시 등록해야 여기로 옵니다
                 return;
             }
             if (stream != 2 || function != 41)
@@ -359,7 +405,255 @@ namespace DemoEtcher
             _ => "장비 고유 코드",
         };
 
+        // ---- Process Job S16F11 (EP07 · SEMI E40) ----------------------------------
+        // IronGEM 기본 정의에도 S16F11이 있지만, 그대로 두면 IronGEM이 장비에 묻지 않고 답해 버립니다.
+        // 잡의 상태 모델은 장비가 들고 있어야 하므로, IronStudio에서 사용자 정의로 다시 등록해 여기로 받습니다.
+        private void OnProcessJobCreate()
+        {
+            // S16F11 <L [7] <U2 DATAID> <A PRJOBID> <B MF>
+            //               <L [n] <L [2] <A CARRIERID> <L [m] <U1 SLOTID>…>>…>       자재: 캐리어와 슬롯
+            //               <L [3] <U1 PRRECIPEMETHOD> <A RCPSPEC> <L [k] <L [2] RCPPARNM RCPPARVAL>…>>
+            //               <BOOLEAN PRPROCESSSTART> <L [p] <U4 PRPAUSEEVENT>…>>
+            var req = new PrJobRequest();
+            _proxy.GetNextItem();                                   // L [7]
+            _proxy.GetNextItem();                                   // DATAID
+            req.Id = Text(_proxy.GetNextItem()?.Value);                    // PRJOBID
+            req.Mf = Number(_proxy.GetNextItem()?.Value);                  // MF (13 = 캐리어 단위)
+            var carriers = Count(_proxy.GetNextItem()?.Value);             // L [n] 자재 목록
+            for (var i = 0; i < carriers; i++)
+            {
+                _proxy.GetNextItem();                               // L [2]
+                req.Carriers.Add(Text(_proxy.GetNextItem()?.Value));       // CARRIERID
+                var slots = Count(_proxy.GetNextItem()?.Value);            // L [m]
+                for (var j = 0; j < slots; j++)
+                {
+                    req.Slots.Add(Number(_proxy.GetNextItem()?.Value));    // SLOTID
+                }
+            }
+            _proxy.GetNextItem();                                   // L [3] 레시피
+            req.RecipeMethod = Number(_proxy.GetNextItem()?.Value);        // PRRECIPEMETHOD (1 = 레시피만)
+            req.Recipe = Text(_proxy.GetNextItem()?.Value);                // RCPSPEC
+            var parameters = Count(_proxy.GetNextItem()?.Value);           // L [k] 레시피 변수 — 이 장비는 쓰지 않음
+            for (var i = 0; i < parameters; i++)
+            {
+                _proxy.GetNextItem();                               // L [2]
+                _proxy.GetNextItem();                               // RCPPARNM
+                _proxy.GetNextItem();                               // RCPPARVAL
+            }
+            req.AutoStart = Bool(_proxy.GetNextItem()?.Value);             // PRPROCESSSTART
+            // 마지막 PRPAUSEEVENT 목록은 읽지 않습니다(이 장비는 PAUSE를 다루지 않음).
+
+            var error = ProcessJobCreateRequested?.Invoke(req) ?? new JobError(JobQueue.ERR_InvalidForCurrentState, "not ready");
+            var result = SendS16F12(req.Id, error);
+            Logged?.Invoke(error == null
+                ? $"S16F11 Process Job '{req.Id}' → S16F12 ACKA TRUE 보냄 (결과 {result})"
+                : $"S16F11 Process Job '{req.Id}' → S16F12 ACKA FALSE · ERRCODE {error.Code} '{error.Text}' 보냄 (결과 {result})");
+
+            if (result == IronGEMProxy.SUCCESS && error == null)
+            {
+                ProcessJobCreated?.Invoke(req.Id);   // 응답을 먼저 보내고, 이벤트는 그다음에
+            }
+        }
+
+        // S16F12 <L [2] <A PRJOBID> <L [2] <BOOLEAN ACKA> <L [n] <L [2] <U2 ERRCODE> <A ERRTEXT>>>>>
+        private int SendS16F12(string prJobId, JobError error)
+        {
+            _proxy.MakeMsg(16, 12);
+            using (_proxy.BeginListScope())
+            {
+                _proxy.AddItem("PRJOBID", prJobId ?? string.Empty, SecsFormat.ASCII);
+                using (_proxy.BeginListScope())
+                {
+                    _proxy.AddItem("ACKA", error == null ? BoolTrue : BoolFalse, SecsFormat.BOOLEAN);
+                    AddErrors(error);
+                }
+            }
+            return _proxy.SendUserMsg(16, 12);
+        }
+
+        // ---- Control Job S14F9 (EP07 · SEMI E94) ----------------------------------
+        // S14F9는 '객체 만들기' 메시지입니다. OBJTYPE이 "ControlJob"이면 Control Job을 만듭니다.
+        private void OnCreateObject()
+        {
+            // S14F9 <L [3] <A OBJSPEC> <A OBJTYPE> <L [n] <L [2] <A ATTRID> ATTRDATA>…>>
+            var req = new CtrlJobRequest();
+            _proxy.GetNextItem();                                   // L [3]
+            var objSpec = Text(_proxy.GetNextItem()?.Value);               // OBJSPEC
+            req.ObjType = Text(_proxy.GetNextItem()?.Value);               // OBJTYPE
+            var attributes = Count(_proxy.GetNextItem()?.Value);           // L [n]
+            for (var i = 0; i < attributes && req.ParseError == null; i++)
+            {
+                _proxy.GetNextItem();                               // L [2]
+                var attr = Text(_proxy.GetNextItem()?.Value);              // ATTRID — ATTRDATA의 모양은 ATTRID마다 다릅니다
+                switch (attr)
+                {
+                    case "ObjID":
+                        req.Id = Text(_proxy.GetNextItem()?.Value);
+                        break;
+                    case "ProcessingCtrlSpec":                      // <L [n] <L [3] <A PRJOBID> <L PRCTRLRULE> <L PROUTPUTRULE>>…>
+                        var jobs = Count(_proxy.GetNextItem()?.Value);
+                        for (var j = 0; j < jobs && req.ParseError == null; j++)
+                        {
+                            _proxy.GetNextItem();                   // L [3]
+                            req.PrJobIds.Add(Text(_proxy.GetNextItem()?.Value));
+                            if (Count(_proxy.GetNextItem()?.Value) != 0 || Count(_proxy.GetNextItem()?.Value) != 0)
+                            {
+                                req.ParseError = new JobError(JobQueue.ERR_InvalidAttributeValue, "PRCTRLRULE not supported");
+                            }
+                        }
+                        break;
+                    case "CarrierInputSpec":                        // <L [n] <A CARRIERID>…>
+                        var carriers = Count(_proxy.GetNextItem()?.Value);
+                        for (var j = 0; j < carriers; j++)
+                        {
+                            req.Carriers.Add(Text(_proxy.GetNextItem()?.Value));
+                        }
+                        break;
+                    case "ProcessOrderMgmt":                        // <U1> 1 도착 순서 · 2 최적화 · 3 목록 순서
+                        req.OrderMgmt = Number(_proxy.GetNextItem()?.Value);
+                        break;
+                    case "StartMethod":                             // <BOOLEAN> TRUE = 자동 시작
+                        req.AutoStart = Bool(_proxy.GetNextItem()?.Value);
+                        break;
+                    default:
+                        // 모르는 속성은 값의 모양을 알 수 없으므로 여기서 읽기를 멈추고 거절합니다.
+                        req.ParseError = new JobError(4, $"unknown ATTRID {attr}"); // E5 ERRCODE 4 = 모르는 속성 이름
+                        break;
+                }
+            }
+
+            var error = req.ParseError
+                ?? (req.ObjType != "ControlJob" ? new JobError(2, $"OBJTYPE {req.ObjType} not supported") : null) // E5 ERRCODE 2 = 모르는 객체 종류
+                ?? ControlJobCreateRequested?.Invoke(req);
+            if (error == null && ControlJobCreateRequested == null)
+            {
+                error = new JobError(JobQueue.ERR_InvalidForCurrentState, "not ready");
+            }
+            var result = SendS14F10(objSpec, error);
+            Logged?.Invoke(error == null
+                ? $"S14F9 Control Job '{req.Id}' → S14F10 OBJACK 0 보냄 (결과 {result})"
+                : $"S14F9 {req.ObjType} '{req.Id}' → S14F10 OBJACK 1 · ERRCODE {error.Code} '{error.Text}' 보냄 (결과 {result})");
+
+            if (result == IronGEMProxy.SUCCESS && error == null)
+            {
+                ControlJobCreated?.Invoke(req.Id);
+            }
+        }
+
+        // S14F10 <L [3] <A OBJSPEC> <L [0]> <L [2] <U1 OBJACK> <L [n] <L [2] <U2 ERRCODE> <A ERRTEXT>>>>>
+        private int SendS14F10(string objSpec, JobError error)
+        {
+            _proxy.MakeMsg(14, 10);
+            using (_proxy.BeginListScope())
+            {
+                _proxy.AddItem("OBJSPEC", objSpec ?? string.Empty, SecsFormat.ASCII);
+                using (_proxy.BeginListScope())
+                {
+                    // 만든 객체의 속성 목록 — 이 장비는 비워 둡니다.
+                }
+                using (_proxy.BeginListScope())
+                {
+                    _proxy.AddItem("OBJACK", error == null ? "0" : "1", SecsFormat.U1);
+                    AddErrors(error);
+                }
+            }
+            return _proxy.SendUserMsg(14, 10);
+        }
+
+        // <L [n] <L [2] <U2 ERRCODE> <A ERRTEXT>>> — 수락이면 비움
+        private void AddErrors(JobError error)
+        {
+            using (_proxy.BeginListScope())
+            {
+                if (error != null)
+                {
+                    using (_proxy.BeginListScope())
+                    {
+                        _proxy.AddItem("ERRCODE", error.Code.ToString(CultureInfo.InvariantCulture), SecsFormat.U2);
+                        _proxy.AddItem("ERRTEXT", error.Text, SecsFormat.ASCII);
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// 잡 이벤트를 알립니다(EP07). Process Job ID · Control Job ID · 끝낸 웨이퍼 수를 DVVAL로 먼저 올리고 SetEvent.
+        /// </summary>
+        public Task<int> ReportJobEventAsync(Chamber chamber, int ceid, string prJobId, string ctrlJobId, int wafersDone)
+        {
+            var dv = new Dictionary<int, string>
+            {
+                [DV_PRJobID] = prJobId ?? string.Empty,
+                [DV_CtrlJobID] = ctrlJobId ?? string.Empty,
+                [DV_WafersDone] = wafersDone.ToString(CultureInfo.InvariantCulture),
+            };
+            return ReportEventAsync(chamber, ceid, dv);
+        }
+
+        // GetNextItem()?.Value를 읽는 작은 도우미 — 리스트(L)의 Value는 항목 수입니다.
+        private static string Text(string value) => (value ?? string.Empty).Trim();
+
+        private static int Count(string value) => Number(value);
+
+        private static int Number(string value)
+        {
+            var text = Text(value);
+            if (int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n))
+            {
+                return n;
+            }
+            // BIN은 16진수 두 자리로 올 수 있습니다("0D" = 13).
+            return int.TryParse(text, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out n) ? n : 0;
+        }
+
+        private static bool Bool(string value)
+        {
+            var text = Text(value).ToUpperInvariant();
+            return text == "TRUE" || text == "T" || text == "1" || text == "01";
+        }
+
         // 창을 닫을 때 Stop()을 부르지 않습니다 — Stop()은 IronGEM의 호스트 통신 서비스까지 멈춥니다.
+    }
+
+    /// <summary>S16F11에서 읽은 Process Job 요청(EP07).</summary>
+    public sealed class PrJobRequest
+    {
+        public string Id { get; set; } = string.Empty;
+
+        /// <summary>MF — 13 = 캐리어 단위 자재</summary>
+        public int Mf { get; set; }
+
+        public List<string> Carriers { get; } = new List<string>();
+
+        public List<int> Slots { get; } = new List<int>();
+
+        /// <summary>PRRECIPEMETHOD — 1 = 레시피만(변수 없음)</summary>
+        public int RecipeMethod { get; set; }
+
+        public string Recipe { get; set; } = string.Empty;
+
+        /// <summary>PRPROCESSSTART — TRUE면 준비가 끝나는 대로 시작</summary>
+        public bool AutoStart { get; set; }
+    }
+
+    /// <summary>S14F9에서 읽은 Control Job 요청(EP07).</summary>
+    public sealed class CtrlJobRequest
+    {
+        public string ObjType { get; set; } = string.Empty;
+
+        public string Id { get; set; } = string.Empty;
+
+        public List<string> PrJobIds { get; } = new List<string>();
+
+        public List<string> Carriers { get; } = new List<string>();
+
+        public int OrderMgmt { get; set; }
+
+        /// <summary>StartMethod — TRUE면 자동 시작(호스트의 시작 명령 S16F27 없이)</summary>
+        public bool AutoStart { get; set; }
+
+        /// <summary>읽다가 모르는 내용을 만나면 여기에 거절 이유</summary>
+        public JobError ParseError { get; set; }
     }
 
     /// <summary>S3F18에 담을 응답: CAACK과 (거절일 때) 오류 설명.</summary>

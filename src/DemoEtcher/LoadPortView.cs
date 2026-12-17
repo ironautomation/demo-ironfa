@@ -78,6 +78,7 @@ namespace DemoEtcher
             SetState(_lblId, LoadPort.Text(_port.IdStatus), StatusColor(_port.IdStatus == CarrierIdStatus.WaitingForHost, _port.IdStatus == CarrierIdStatus.VerificationOk, _port.IdStatus == CarrierIdStatus.VerificationFailed));
             SetState(_lblMap, LoadPort.Text(_port.MapStatus), StatusColor(_port.MapStatus == SlotMapStatus.WaitingForHost, _port.MapStatus == SlotMapStatus.VerificationOk, _port.MapStatus == SlotMapStatus.VerificationFailed));
             _slots.Map = _port.SlotMap;
+            _slots.Progress = _port.Progress;   // EP07: 처리 중 · 처리 끝
             _btnPlace.Enabled = t == TransferState.ReadyToLoad;
             _btnRemove.Enabled = t == TransferState.ReadyToUnload;
             _txtTag.Enabled = t == TransferState.ReadyToLoad;
@@ -105,10 +106,14 @@ namespace DemoEtcher
         }
     }
 
-    /// <summary>슬롯맵 25칸: 슬롯 1(왼쪽) → 25(오른쪽). 회색 = 읽기 전 · 흰색 = 빈 슬롯(1) · 파랑 = 정상(3) · 빨강 = 이중(4).</summary>
+    /// <summary>
+    /// 슬롯맵 25칸: 슬롯 1(왼쪽) → 25(오른쪽). 회색 = 읽기 전 · 흰색 = 빈 슬롯(1) · 파랑 = 정상(3) · 빨강 = 이중(4).
+    /// EP07: 주황 = 처리 중 · 초록 = 처리 끝.
+    /// </summary>
     public sealed class SlotMapView : Control
     {
         private string _map = string.Empty;
+        private string _progress = string.Empty;
 
         public SlotMapView()
         {
@@ -125,6 +130,20 @@ namespace DemoEtcher
                 if (value != _map)
                 {
                     _map = value;
+                    Invalidate();
+                }
+            }
+        }
+
+        public string Progress
+        {
+            get => _progress;
+            set
+            {
+                value ??= string.Empty;
+                if (value != _progress)
+                {
+                    _progress = value;
                     Invalidate();
                 }
             }
@@ -148,6 +167,15 @@ namespace DemoEtcher
                     '5' => Color.DarkOrange,
                     _ => Color.Gainsboro,
                 };
+                var p = i < _progress.Length ? _progress[i] : '-';
+                if (p == 'P')
+                {
+                    fill = Color.DarkOrange;
+                }
+                else if (p == 'D')
+                {
+                    fill = Color.SeaGreen;
+                }
                 var r = new RectangleF(1 + i * w + 1, 1, w - 2, h);
                 using (var b = new SolidBrush(fill))
                 {

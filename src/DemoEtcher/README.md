@@ -63,6 +63,19 @@ IronStudio에 SV 1004 ProcessCount(UINT4)를 추가합니다. 호스트가 `S2F4
 - 호스트 S3F17 → IronGEM(사용자 정의 메시지라 형식만 검사) → `GEMUserMsgReceived(3, 17)` → 판단 → **S3F18을 먼저 보내고** 상태를 바꾼 뒤 이벤트.
 - 이벤트 직전에 DVVAL 1201 PortID · 1202 CarrierID · 1203 SlotMap을 올립니다(`ReportCarrierEventAsync`).
 
+## EP07 — 잡 (SEMI E40 Process Job · E94 Control Job)
+
+**잡** 칸이 생기고(Process Job · Control Job 상태 한 줄씩), 처리 중인 슬롯은 주황 · 끝난 슬롯은 초록으로 바뀝니다. IronStudio 설정은 `config/ep07.md`(S16F11 · S16F12 · S14F9 · S14F10 사용자 정의 · DVVAL 1301 ~ 1303 · CEID 3201 ~ 3204 · 3211 ~ 3214).
+
+| 파일 | 하는 일 |
+|---|---|
+| `Jobs.cs` | Process Job · Control Job 상태 모델과 '받아도 되는가' 판단(`JobQueue`) — IronGEM과 무관 |
+| `MainForm.cs` | 이 장비의 조건(MF 13 · 캐리어 1개 · 자동 시작만) · 실행 순서(SELECTED → EXECUTING → SETTING UP → PROCESSING → 25장 → COMPLETE → 반출) |
+| `EquipmentGem.cs` | S16F11 · S14F9를 `GetNextItem`으로 읽고 S16F12 · S14F10을 `MakeMsg` · `AddItem` · `SendUserMsg`로 답함 · 잡 이벤트(DVVAL 1301 ~ 1303 → SetEvent) |
+
+- 응답 먼저(S16F12 · S14F10) → 상태 전이 → 이벤트. EP05 · EP06과 같은 규칙입니다.
+- 잡에 든 캐리어는 잡이 끝날 때까지 CancelCarrier를 받지 않고(CAACK 5), 잡이 끝나면 장비가 스스로 READY TO UNLOAD(3109)로 내보냅니다.
+
 ## 직접 빌드
 
 Visual Studio 2022 또는 .NET SDK. NuGet 패키지 `IronAutomation.IronGEM.Connector`를 씁니다.

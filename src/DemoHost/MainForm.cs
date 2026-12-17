@@ -64,6 +64,18 @@ public sealed class MainForm : Form
     private readonly Label _lblEp06 = new() { AutoSize = true, ForeColor = Color.FromArgb(120, 60, 160), Padding = new Padding(6, 6, 0, 0), Text = "CAACK 0 수행함 · 1 없는 명령 · 2 지금은 할 수 없음 · 3 데이터 오류 · 5 지금 상태에서는 안 됨" };
     private readonly Label _lblEp06Setup = new() { AutoSize = true, ForeColor = Color.DimGray, Padding = new Padding(6, 9, 0, 0), Text = Messages.Ep06Summary };
 
+    // EP07 · 300mm 잡(E40 · E94)
+    private readonly Button _btnEp07Setup = ScenarioButton("EP07 이벤트 준비");
+    private readonly CheckBox _chkAutoProceed = new() { Text = "캐리어 자동 확인 (3103 · 3106 → ProceedWithCarrier)", AutoSize = true, Padding = new Padding(6, 8, 0, 0) };
+    private readonly TextBox _txtPrJobId = new() { Width = 80, Text = "PJ001" };
+    private readonly TextBox _txtPjCarrier = new() { Width = 90, Text = "FOUP001" };
+    private readonly TextBox _txtSlots = new() { Width = 60, Text = "1-25" };
+    private readonly TextBox _txtRecipe = new() { Width = 80, Text = "ETCH_A" };
+    private readonly Button _btnS16F11 = ScenarioButton("S16F11  Process Job 만들기");
+    private readonly TextBox _txtCtrlJobId = new() { Width = 80, Text = "CJ001" };
+    private readonly Button _btnS14F9 = ScenarioButton("S14F9  Control Job 만들기");
+    private readonly Label _lblEp07 = new() { AutoSize = true, ForeColor = Color.FromArgb(120, 60, 160), Padding = new Padding(6, 8, 0, 0), Text = "ACKA TRUE · OBJACK 0 = 만듦 · 거절이면 ERRCODE" };
+
     private readonly Label _lblEp04 = new() { AutoSize = true, ForeColor = Color.FromArgb(120, 60, 160), Padding = new Padding(6, 6, 0, 0) };
 
     private readonly TabControl _tabs = new() { Dock = DockStyle.Fill };
@@ -90,10 +102,12 @@ public sealed class MainForm : Form
 
     public MainForm()
     {
-        Text = "DemoHost — IronFA 입문 실습 호스트 (ep06)";
+        Text = "DemoHost — IronFA 입문 실습 호스트 (ep07)";
         Font = new Font("Malgun Gothic", 10F);
-        ClientSize = new Size(1180, 820);
-        StartPosition = FormStartPosition.CenterScreen;
+        // EP07부터 화면 왼쪽 절반(DemoEtcher는 오른쪽 절반) — 앞으로 와도 DemoEtcher 로드포트를 가리지 않게(EP06 녹화).
+        ClientSize = new Size(945, 990);
+        StartPosition = FormStartPosition.Manual;
+        Location = new Point(0, 0);
         _logger = new HostLogger(this);
 
         BuildLayout();
@@ -121,6 +135,9 @@ public sealed class MainForm : Form
         _btnEp06Setup.Click += async (_, _) => await SetupEp06EventsAsync();
         _btnProceed.Click += async (_, _) => await SendAsync(() => Messages.S3F17("ProceedWithCarrier", _txtCarrierId.Text, (int)_numPtn.Value));
         _btnCancel.Click += async (_, _) => await SendAsync(() => Messages.S3F17("CancelCarrier", _txtCarrierId.Text, (int)_numPtn.Value));
+        _btnEp07Setup.Click += async (_, _) => await SetupEp07EventsAsync();
+        _btnS16F11.Click += async (_, _) => await SendProcessJobAsync();
+        _btnS14F9.Click += async (_, _) => await SendAsync(() => Messages.S14F9(_txtCtrlJobId.Text, _txtPrJobId.Text, _txtPjCarrier.Text));
         _txtEcids.TextChanged += (_, _) => SyncEcvFormat();
         _cmbEcvFormat.Items.AddRange(Messages.ValueFormats);
         _cmbEcvFormat.SelectedItem = "F4";
@@ -144,7 +161,7 @@ public sealed class MainForm : Form
         // EP04부터 회차별 버튼을 탭으로 나눕니다(창을 화면 절반 폭으로 두어도 로그가 넓게 보이도록).
         var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Padding = new Padding(8) };
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 160));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 170));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
@@ -204,6 +221,18 @@ public sealed class MainForm : Form
         ca.SetFlowBreak(_lblEp06Setup, true);
         ca.SetFlowBreak(_btnCancel, true);
         _tabs.TabPages.Add(Page("EP06 · 캐리어", ca));
+
+        // 2-5) 시나리오(EP07): 캐리어 준비가 끝나면 Process Job(S16F11) → Control Job(S14F9). 판단과 응답은 장비 프로그램이 합니다.
+        var jb = Flow();
+        jb.Controls.AddRange(new Control[]
+        {
+            _btnEp07Setup, _chkAutoProceed,
+            Caption("PRJOBID"), _txtPrJobId, Caption("CARRIERID"), _txtPjCarrier, Caption("슬롯"), _txtSlots, Caption("레시피"), _txtRecipe, _btnS16F11,
+            Caption("CTRLJOBID"), _txtCtrlJobId, _btnS14F9, _lblEp07,
+        });
+        jb.SetFlowBreak(_chkAutoProceed, true);
+        jb.SetFlowBreak(_btnS16F11, true);
+        _tabs.TabPages.Add(Page("EP07 · 잡", jb));
         _tabs.SelectedIndex = _tabs.TabPages.Count - 1;
         root.Controls.Add(_tabs, 0, 1);
 
@@ -415,6 +444,48 @@ public sealed class MainForm : Form
         await SendAsync(() => Messages.S2F37(true, ceids));
     }
 
+    /// <summary>
+    /// EP07 이벤트 준비: EP04 · EP06 리포트에 잡 리포트(4201)를 더해 한 번에 정의 → 링크 → 켜기.
+    /// </summary>
+    private async Task SetupEp07EventsAsync()
+    {
+        await ClearReportsAsync();
+        await SendAsync(() => Messages.S2F33Define(Messages.Ep04Reports.Concat(Messages.Ep06Reports).Concat(Messages.Ep07Reports)));
+        var links = Messages.Ep04Links.Concat(Messages.Ep06Links).Concat(Messages.Ep07Links).ToArray();
+        await SendAsync(() => Messages.S2F35Link(links));
+        var ceids = links.Select(l => l.Ceid.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+        await SendAsync(() => Messages.S2F37(true, ceids));
+    }
+
+    private async Task SendProcessJobAsync()
+    {
+        IReadOnlyList<byte> slots;
+        try
+        {
+            slots = Messages.ParseSlots(_txtSlots.Text);
+        }
+        catch (Exception ex) when (ex is FormatException or OverflowException or IndexOutOfRangeException)
+        {
+            AppendLine("슬롯 칸은 1-25 · 1 2 3 · 1-5,7 처럼 적어 주세요.", Color.DarkOrange);
+            return;
+        }
+        await SendAsync(() => Messages.S16F11(_txtPrJobId.Text, _txtPjCarrier.Text, slots, _txtRecipe.Text));
+    }
+
+    /// <summary>
+    /// EP07 '캐리어 자동 확인': 장비가 ID · 슬롯맵 확인을 기다리면(3103 · 3106) 호스트가 바로 ProceedWithCarrier를 보냅니다.
+    /// EP06에서 손으로 한 확인을 대신하는 것 — 실제 호스트(MES)는 자기 데이터와 비교해 진행 · 취소를 정합니다.
+    /// </summary>
+    private void AutoProceed(int ptn, string carrierId)
+    {
+        BeginInvoke(new Action(async () =>
+        {
+            await Task.Delay(800);
+            AppendLine($"           ↳ 캐리어 자동 확인: 포트 {ptn} · {carrierId} → S3F17 ProceedWithCarrier", Color.Gray);
+            await SendAsync(() => Messages.S3F17("ProceedWithCarrier", carrierId, ptn));
+        }));
+    }
+
     private async Task SendCeidEnableAsync(bool enable)
     {
         IReadOnlyList<string> ceids = Messages.ParseIds(_txtCeids.Text);
@@ -459,6 +530,10 @@ public sealed class MainForm : Form
 
             using var reply = Messages.AutoReply(primary);
             await wrapper.TryReplyAsync(reply, cancellation);
+            if (_chkAutoProceed.Checked && Messages.TryCarrierWait(primary, out var ptn, out var carrierId))
+            {
+                AutoProceed(ptn, carrierId);   // EP07: 응답(S6F12)을 먼저 보낸 뒤
+            }
             if (primary.S == 1 && primary.F == 13)
             {
                 SetCommunicating(true);
@@ -505,6 +580,7 @@ public sealed class MainForm : Form
             _btnS1F13, _btnS1F1, _btnS1F15, _btnS1F17, _btnS1F11, _btnS1F3, _btnS2F29, _btnS2F13, _btnS2F15,
             _btnReportClear, _btnS2F33, _btnS2F35, _btnS2F37On, _btnS2F37Off, _btnS5F3On, _btnS5F3Off,
             _btnS2F41, _btnEp06Setup, _btnProceed, _btnCancel,
+            _btnEp07Setup, _btnS16F11, _btnS14F9,
         })
         {
             b.Enabled = on;
