@@ -38,6 +38,12 @@ namespace DemoEtcher
         private readonly Label _lblAlarm = StateLabel();
         private bool _ending;
 
+        // EP08: 챔버 온도의 주인 — 시뮬레이션(장비 프로그램) / PLC(IronServer 태그 → IronGEM)
+        private readonly CheckBox _chkPlcTemp = new CheckBox { Text = "온도 ← PLC (IronServer)", Appearance = Appearance.Button, AutoSize = false, Size = new Size(200, 32), TextAlign = ContentAlignment.MiddleCenter };
+        private readonly Label _lblTempCaption = Caption(TempCaptionSim);
+        private const string TempCaptionSim = "챔버 온도 (1001) · 시뮬레이션";
+        private const string TempCaptionPlc = "챔버 온도 (1001) · PLC ← IronServer → IronGEM";
+
         // 로드포트(EP06): LP1 웨이퍼 25장 · LP2 13장
         private readonly LoadPort[] _ports = { new LoadPort(1, 25), new LoadPort(2, 13) };
         private readonly LoadPortView[] _portViews = new LoadPortView[2];
@@ -64,7 +70,7 @@ namespace DemoEtcher
 
         public MainForm()
         {
-            Text = "DemoEtcher — IronFA 입문 실습 장비 (ep07)";
+            Text = "DemoEtcher — IronFA 입문 실습 장비 (ep08)";
             Font = new Font("Malgun Gothic", 10F);
             // EP06부터 로드포트가 생겨 창이 커졌습니다: 화면 오른쪽 절반(DemoHost는 왼쪽 절반).
             ClientSize = new Size(940, 980);
@@ -87,6 +93,8 @@ namespace DemoEtcher
             _gem.ControlJobCreateRequested += OnControlJobCreate;           // EP07: S14F9 → 판단 → OBJACK
             _gem.ControlJobCreated += async id => await RunControlJobsAsync(id);
             _gem.Logged += Log;
+            _gem.PlcTemperatureProblem += problem => Log(problem ?? "PLC 온도를 IronGEM에서 읽고 있습니다 (SV 1001)");
+            _chkPlcTemp.CheckedChanged += (_, __) => SetPlcTemperature(_chkPlcTemp.Checked);
             _btnProcess.Click += async (_, __) => await StartProcessAsync();
             _chkFault.CheckedChanged += (_, __) =>
             {
@@ -552,7 +560,7 @@ namespace DemoEtcher
             root.Controls.Add(Group("잡 (E40 Process Job · E94 Control Job)", jobs), 0, 2);
 
             var values = new TableLayoutPanel { Dock = DockStyle.Left, ColumnCount = 2, AutoSize = true, Padding = new Padding(0, 4, 12, 0) };
-            values.Controls.Add(Caption("챔버 온도 (1001)"), 0, 0);
+            values.Controls.Add(_lblTempCaption, 0, 0);
             values.SetColumnSpan(values.GetControlFromPosition(0, 0), 2);
             values.Controls.Add(_lblTemp, 0, 1);
             values.SetColumnSpan(_lblTemp, 2);
@@ -571,11 +579,30 @@ namespace DemoEtcher
             root.Controls.Add(Group("챔버", chamber), 0, 3);
 
             var run = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
-            run.Controls.AddRange(new Control[] { _btnProcess, _chkFault, _lblAlarm });
+            run.Controls.AddRange(new Control[] { _btnProcess, _chkFault, _chkPlcTemp, _lblAlarm });
             root.Controls.Add(Group("운전", run), 0, 4);
 
             root.Controls.Add(Group("장비 로그", _log), 0, 5);
             Controls.Add(root);
+        }
+
+        // ---- 온도의 주인 (EP08) ------------------------------------------------------
+        // 실제 장비에서 챔버 온도는 PLC가 잽니다. IronStudio에서 SV 1001에 ClientID 1과 태그 이름을 넣으면
+        // IronGEM이 IronServer(OPC UA)에서 그 값을 받아 호스트에게 보냅니다 — 장비 프로그램 코드는 필요 없습니다.
+        // 장비 프로그램이 할 일은 하나: 1001을 더 이상 SetVariable로 올리지 않는 것.
+        private void SetPlcTemperature(bool on)
+        {
+            _gem.PlcTemperature = on;
+            _chamber.ExternalTemperature = on;
+            _lblTempCaption.Text = on ? TempCaptionPlc : TempCaptionSim;
+            if (on && _chkFault.Checked)
+            {
+                _chkFault.Checked = false;
+            }
+            _chkFault.Enabled = !on;   // PLC 온도에는 히터 이상 시뮬레이션이 없습니다
+            Log(on
+                ? "온도 ← PLC: SV 1001을 SetVariable로 올리지 않고, IronGEM이 받은 PLC 값을 읽습니다"
+                : "온도 ← 시뮬레이션: 다시 장비 프로그램이 SV 1001을 올립니다");
         }
 
         private void ShowChamber()

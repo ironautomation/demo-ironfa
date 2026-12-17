@@ -5,7 +5,7 @@ IronGEM에 HSMS로 접속해 SECS 메시지를 주고받고, 오간 메시지를
 
 ## 실행
 
-**바로 실행(권장)** — 레포 **Releases**의 `DemoHost-ep07-win-x64.zip`(최신)을 받아 `C:\Demo\demo-ironfa`에 풀고 `DemoHost.exe`를 실행합니다. (.NET 설치 불필요)
+**바로 실행(권장)** — 레포 **Releases**의 `DemoHost-ep08-win-x64.zip`(최신)을 받아 `C:\Demo\demo-ironfa`에 풀고 `DemoHost.exe`를 실행합니다. (.NET 설치 불필요)
 
 **직접 빌드** — .NET 8 SDK 또는 Visual Studio 2022(17.8 이상, .NET 데스크톱 개발)
 
@@ -25,6 +25,7 @@ dotnet run --project src\DemoHost
 | 탭 EP05 · 원격 명령 | RCMD · 파라미터 + S2F41 원격 명령 · HCACK 안내 |
 | 탭 EP06 · 캐리어 | [EP06 이벤트 준비](리포트 지우기 → 정의 → 링크 → 켜기 한 번에) / PTN · CARRIERID + S3F17 ProceedWithCarrier · CancelCarrier · CAACK 안내. 캐리어 이벤트 로그에 '★ 호스트 차례' 표시 · 슬롯맵 풀이 |
 | 탭 EP07 · 잡 | [EP07 이벤트 준비](EP04 · EP06 리포트 + 4201) · '캐리어 자동 확인'(3103 · 3106이 오면 ProceedWithCarrier 자동) / PRJOBID · CARRIERID · 슬롯(1-25) · 레시피 + S16F11 Process Job 만들기 / CTRLJOBID + S14F9 Control Job 만들기. S16F12 ACKA · S14F10 OBJACK · ERRCODE 풀이 |
+| 탭 EP08 · PLC 값 | SVID 칸(기본 1001) + S1F3 한 번 묻기 · [1초마다 S1F3] — 받은 값을 크게 표시, 1초마다 묻는 동안 로그는 S1F4 값 한 줄씩 |
 | 메시지 로그 | 시각 · 방향(H→E 호스트가 보냄 / E→H 장비가 보냄) · SxFy · W(응답 필요) · 이름 · SML 본문 · 응답 코드 설명(→) |
 
 기본값은 IronGEM 기본 설정과 짝입니다: **127.0.0.1 : 5000 · Device ID 0 · Active**(IronGEM이 Passive).

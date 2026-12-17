@@ -33,6 +33,21 @@ namespace DemoEtcher
         /// </summary>
         public bool HeaterFault { get; set; }
 
+        /// <summary>
+        /// EP08: 온도를 PLC가 잰다. 켜면 이 클래스는 온도를 계산하지 않고, 밖에서 받은 측정값(<see cref="SetMeasuredTemperature"/>)을 씁니다.
+        /// 실제 장비처럼 '온도의 주인은 PLC'인 상태입니다.
+        /// </summary>
+        public bool ExternalTemperature { get; set; }
+
+        /// <summary>EP08: PLC에서 읽은 온도를 넣습니다(ExternalTemperature일 때만 씀).</summary>
+        public void SetMeasuredTemperature(double value)
+        {
+            if (ExternalTemperature)
+            {
+                Temperature = value;
+            }
+        }
+
         /// <summary>공정 시간 [s]. 공정을 시작하면 0부터 셉니다.</summary>
         public double ProcessElapsed { get; private set; }
 
@@ -67,11 +82,14 @@ namespace DemoEtcher
         /// <summary>dt초만큼 시간을 진행합니다. 과온 상태가 바뀌면 true.</summary>
         public bool Step(double dt)
         {
-            var target = HeaterFault ? Setpoint + 40.0 : Setpoint;
-            var step = (target - Temperature) * dt / 8.0;
-            var limit = MaxRampPerSecond * dt;
-            step = Math.Max(-limit, Math.Min(limit, step));
-            Temperature += step + Noise(0.05);
+            if (!ExternalTemperature)
+            {
+                var target = HeaterFault ? Setpoint + 40.0 : Setpoint;
+                var step = (target - Temperature) * dt / 8.0;
+                var limit = MaxRampPerSecond * dt;
+                step = Math.Max(-limit, Math.Min(limit, step));
+                Temperature += step + Noise(0.05);
+            }
 
             // 공정 중에는 공정 가스가 들어가 압력이 20 mTorr 근처로 올라갑니다.
             var basePressure = ProcessState == Processing ? 20.0 : 2.0;

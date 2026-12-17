@@ -15,7 +15,7 @@
 
 - Windows 10/11 64비트
 - **IronTools v2** (IronFA 포함 설치) — [무료 Trial 신청](#irontools-v2-무료-trial-신청)
-- DemoHost — EP02부터. Releases의 최신 `DemoHost-epNN-win-x64.zip`(최신 `ep07`)(설치 불필요) 또는 .NET 8 SDK로 직접 빌드 (`src/DemoHost/README.md`)
+- DemoHost — EP02부터. Releases의 최신 `DemoHost-epNN-win-x64.zip`(최신 `ep08`)(설치 불필요) 또는 .NET 8 SDK로 직접 빌드 (`src/DemoHost/README.md`)
 - Visual Studio 2022(.NET 데스크톱 개발) — EP05(장비 프로그램 코드)부터 필요. NuGet 패키지 `IronAutomation.IronGEM.Connector`(nuget.org)
 
 ## 받는 방법
@@ -41,7 +41,7 @@ git이 없으면 **Code › Download ZIP**으로 받아 `C:\Demo`에 풀고, 폴
 | EP05 | 장비 프로그램 속으로 — IronGEM.Connector (C#) | `ep05` |
 | EP06 | 300mm ① 캐리어 — 로드포트에 FOUP이 올라오면 (E87) | `ep06` |
 | EP07 | 300mm ② 잡 — Process Job과 Control Job (E40 · E94) | `ep07` |
-| EP08 | PLC 값을 호스트로 — IronServer 연동 | 예정 |
+| EP08 | PLC 값을 호스트로 — IronServer 연동 | `ep08` |
 
 ## 라이선스
 

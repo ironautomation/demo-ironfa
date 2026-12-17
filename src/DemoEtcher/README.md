@@ -4,6 +4,7 @@
 
 - EP03 · EP04는 실행만 하고, **EP05에서 코드를 엽니다**(`docs/ep05.md`).
 - EP06 · EP07에서 로드포트(E87)와 Process Job · Control Job(E40 · E94) 처리가 추가됩니다.
+- EP08에서 챔버 온도의 주인을 PLC(IronServer 태그)로 바꾸는 버튼이 추가됩니다.
 
 ## 실행 (EP03)
 
@@ -75,6 +76,14 @@ IronStudio에 SV 1004 ProcessCount(UINT4)를 추가합니다. 호스트가 `S2F4
 
 - 응답 먼저(S16F12 · S14F10) → 상태 전이 → 이벤트. EP05 · EP06과 같은 규칙입니다.
 - 잡에 든 캐리어는 잡이 끝날 때까지 CancelCarrier를 받지 않고(CAACK 5), 잡이 끝나면 장비가 스스로 READY TO UNLOAD(3109)로 내보냅니다.
+
+## EP08 — 온도 ← PLC (IronServer)
+
+운전 칸의 **[온도 ← PLC (IronServer)]** 를 누르면 챔버 온도의 주인이 PLC가 됩니다. IronStudio 설정은 `config/ep08.md`(SV 1001 ClientID 1 · Value `Line1.PLC1.Temperature`).
+
+- DemoEtcher는 SV 1001을 더 이상 `SetVariable`로 올리지 않습니다 — 올리면 IronGEM이 IronServer에서 받은 값과 번갈아 덮어써집니다.
+- 대신 `GetVariable(1001)`로 IronGEM이 들고 있는 값을 읽어 화면 · 그래프 · 과온 판단(ALID 5001)에 씁니다. 장비 프로그램은 PLC와 직접 통신하지 않습니다.
+- 값이 비어 있거나 숫자가 아니면 장비 로그에 한 번 적습니다(ClientID · 태그 이름 · IronServer 확인).
 
 ## 직접 빌드
 

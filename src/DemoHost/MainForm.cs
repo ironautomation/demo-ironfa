@@ -76,6 +76,16 @@ public sealed class MainForm : Form
     private readonly Button _btnS14F9 = ScenarioButton("S14F9  Control Job 만들기");
     private readonly Label _lblEp07 = new() { AutoSize = true, ForeColor = Color.FromArgb(120, 60, 160), Padding = new Padding(6, 8, 0, 0), Text = "ACKA TRUE · OBJACK 0 = 만듦 · 거절이면 ERRCODE" };
 
+    // EP08 · PLC 값을 호스트로(IronServer 연동) — 호스트는 평소처럼 S1F3으로 묻습니다. 값이 PLC에서 오는지는 호스트가 모릅니다.
+    private readonly TextBox _txtPollSvids = new() { Width = 120, Text = "1001" };
+    private readonly Button _btnPollOnce = ScenarioButton("S1F3  한 번 묻기");
+    private readonly CheckBox _chkPoll = new() { Text = "1초마다 S1F3", Appearance = Appearance.Button, AutoSize = false, Size = new Size(150, 34), TextAlign = ContentAlignment.MiddleCenter };
+    private readonly Label _lblPollValue = new() { AutoSize = true, Font = new Font("Malgun Gothic", 20F, FontStyle.Bold), ForeColor = Color.FromArgb(0, 120, 60), Padding = new Padding(6, 4, 0, 0), Text = "—" };
+    private readonly Label _lblEp08 = new() { AutoSize = true, ForeColor = Color.FromArgb(120, 60, 160), Padding = new Padding(6, 6, 0, 0), Text = "1초마다 묻는 동안 로그는 S1F4 값만 한 줄로 적습니다" };
+    private readonly System.Windows.Forms.Timer _pollTimer = new() { Interval = 1000 };
+    private bool _polling;      // 화면 스레드에서만 씀
+    private volatile bool _compactPoll;   // secs4net 스레드(로거)에서 읽음
+
     private readonly Label _lblEp04 = new() { AutoSize = true, ForeColor = Color.FromArgb(120, 60, 160), Padding = new Padding(6, 6, 0, 0) };
 
     private readonly TabControl _tabs = new() { Dock = DockStyle.Fill };
@@ -102,7 +112,7 @@ public sealed class MainForm : Form
 
     public MainForm()
     {
-        Text = "DemoHost — IronFA 입문 실습 호스트 (ep07)";
+        Text = "DemoHost — IronFA 입문 실습 호스트 (ep08)";
         Font = new Font("Malgun Gothic", 10F);
         // EP07부터 화면 왼쪽 절반(DemoEtcher는 오른쪽 절반) — 앞으로 와도 DemoEtcher 로드포트를 가리지 않게(EP06 녹화).
         ClientSize = new Size(945, 990);
@@ -138,6 +148,14 @@ public sealed class MainForm : Form
         _btnEp07Setup.Click += async (_, _) => await SetupEp07EventsAsync();
         _btnS16F11.Click += async (_, _) => await SendProcessJobAsync();
         _btnS14F9.Click += async (_, _) => await SendAsync(() => Messages.S14F9(_txtCtrlJobId.Text, _txtPrJobId.Text, _txtPjCarrier.Text));
+        _btnPollOnce.Click += async (_, _) => await PollOnceAsync();
+        _chkPoll.CheckedChanged += (_, _) =>
+        {
+            _compactPoll = _chkPoll.Checked;
+            _pollTimer.Enabled = _chkPoll.Checked;
+            AppendLine(_chkPoll.Checked ? "1초마다 S1F3 시작 — 로그는 S1F4 값만 한 줄씩" : "1초마다 S1F3 멈춤", Color.Gray);
+        };
+        _pollTimer.Tick += async (_, _) => await PollOnceAsync();
         _txtEcids.TextChanged += (_, _) => SyncEcvFormat();
         _cmbEcvFormat.Items.AddRange(Messages.ValueFormats);
         _cmbEcvFormat.SelectedItem = "F4";
@@ -233,6 +251,12 @@ public sealed class MainForm : Form
         jb.SetFlowBreak(_chkAutoProceed, true);
         jb.SetFlowBreak(_btnS16F11, true);
         _tabs.TabPages.Add(Page("EP07 · 잡", jb));
+
+        // 2-6) 시나리오(EP08): SV 1001의 값이 PLC에서 옵니다(IronStudio ClientID · 태그). 호스트 쪽은 EP03과 같은 S1F3.
+        var pl = Flow();
+        pl.Controls.AddRange(new Control[] { Caption("SVID"), _txtPollSvids, _btnPollOnce, _chkPoll, _lblEp08, _lblPollValue });
+        pl.SetFlowBreak(_lblEp08, true);
+        _tabs.TabPages.Add(Page("EP08 · PLC 값", pl));
         _tabs.SelectedIndex = _tabs.TabPages.Count - 1;
         root.Controls.Add(_tabs, 0, 1);
 
@@ -575,12 +599,13 @@ public sealed class MainForm : Form
 
     private void SetScenarioEnabled(bool on)
     {
-        foreach (var b in new[]
+        foreach (Control b in new Control[]
         {
             _btnS1F13, _btnS1F1, _btnS1F15, _btnS1F17, _btnS1F11, _btnS1F3, _btnS2F29, _btnS2F13, _btnS2F15,
             _btnReportClear, _btnS2F33, _btnS2F35, _btnS2F37On, _btnS2F37Off, _btnS5F3On, _btnS5F3Off,
             _btnS2F41, _btnEp06Setup, _btnProceed, _btnCancel,
             _btnEp07Setup, _btnS16F11, _btnS14F9,
+            _btnPollOnce, _chkPoll,
         })
         {
             b.Enabled = on;
@@ -602,6 +627,50 @@ public sealed class MainForm : Form
     private volatile bool _showDetail;
 
     internal bool ShowSml => _showSml;
+
+    internal bool CompactPoll => _compactPoll;
+
+    // ---- EP08 · S1F3을 묻고 값을 크게 보여 줌 -----------------------------------
+    private async Task PollOnceAsync()
+    {
+        var secsGem = _secsGem;
+        var cts = _cts;
+        if (_polling)
+        {
+            return;   // 앞 S1F3의 응답을 기다리는 중
+        }
+        if (secsGem is null || cts is null || _connection?.State != ConnectionState.Selected)
+        {
+            if (_chkPoll.Checked)
+            {
+                _chkPoll.Checked = false;
+            }
+            AppendLine("HSMS가 Selected 상태가 아닙니다. 먼저 [연결]하세요.", Color.DarkOrange);
+            return;
+        }
+
+        _polling = true;
+        try
+        {
+            var ids = Messages.ParseIds(_txtPollSvids.Text);
+            using var message = Messages.S1F3(ids);
+            using var reply = await secsGem.SendAsync(message, cts.Token);
+            _lblPollValue.Text = $"{Messages.ValuesLine(reply.SecsItem, ids)}    {DateTime.Now:HH:mm:ss}";
+        }
+        catch (SecsException ex)
+        {
+            AppendLine($"           ✗ 응답 오류: {ex.Message}", Color.Red);
+            _chkPoll.Checked = false;
+        }
+        catch (OperationCanceledException)
+        {
+            // 끊기
+        }
+        finally
+        {
+            _polling = false;
+        }
+    }
 
     internal bool ShowDetail => _showDetail;
 
@@ -665,6 +734,16 @@ public sealed class MainForm : Form
 
         private void Write(SecsMessage msg, string direction, Color color)
         {
+            // EP08: 1초마다 묻는 동안에는 S1F3을 적지 않고 S1F4 값만 한 줄로(로그가 넘치지 않게).
+            if (_form.CompactPoll && msg.S == 1 && (msg.F == 3 || msg.F == 4))
+            {
+                if (msg.F == 4)
+                {
+                    var line = $"{Now()}  {direction}  S1F4  {Messages.ValuesLine(msg.SecsItem, Messages.RequestedSvids)}";
+                    _form.Ui(() => _form.AppendLine(line, color));
+                }
+                return;
+            }
             var head = $"{Now()}  {direction}  S{msg.S}F{msg.F}{(msg.ReplyExpected ? " W" : "  ")}  {Messages.NameOf(msg.S, msg.F)}";
             var body = _form.ShowSml ? Sml(msg) : null;
             var note = Messages.Explain(msg);

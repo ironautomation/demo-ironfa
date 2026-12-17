@@ -417,7 +417,7 @@ internal static class Messages
     /// <summary>ID 형식이 바뀌었을 때(화면 갱신용).</summary>
     public static event Action? FormatsLearned;
 
-    private static IReadOnlyList<string> RequestedSvids = Array.Empty<string>();
+    internal static IReadOnlyList<string> RequestedSvids { get; private set; } = Array.Empty<string>();
     private static IReadOnlyList<string> RequestedEcids = Array.Empty<string>();
 
     public static readonly string[] ValueFormats = { "F4", "F8", "U1", "U2", "U4", "I1", "I2", "I4", "Boolean", "A" };
@@ -744,6 +744,27 @@ internal static class Messages
         var categoryText = category < AlarmCategories.Length ? AlarmCategories[category] : "장비 고유";
         return $"알람 {(set ? "발생" : "해제")} · ALID {ValueText(item[1])} · {ValueText(item[2])}" +
                $"\n{Indent}ALCD 0x{alcd:X2} = 비트 8 {(set ? "1(발생)" : "0(해제)")} + 분류 {category}({categoryText})";
+    }
+
+    /// <summary>EP08: S1F4 값을 한 줄로 — "1001 ChamberTemp = 57". 빈 값은 '(값 없음)'.</summary>
+    public static string ValuesLine(Item? item, IReadOnlyList<string> requested)
+    {
+        if (item is null || item.Format != SecsFormat.List)
+        {
+            return "(응답 형식이 리스트가 아님)";
+        }
+        var parts = new List<string>();
+        for (var i = 0; i < item.Count; i++)
+        {
+            var id = i < requested.Count ? requested[i] : $"#{i + 1}";
+            var name = SvNames.TryGetValue(id, out var n) ? n : KnownVidNames.TryGetValue(id, out var kn) ? kn : null;
+            var v = item[i];
+            var text = v.Format == SecsFormat.List && v.Count == 0 ? "(장비에 없는 ID)"
+                : IsEmpty(v) ? "(값 없음)"
+                : ValueText(v);
+            parts.Add(name is null ? $"{id} = {text}" : $"{id} {name} = {text}");
+        }
+        return string.Join("  ·  ", parts);
     }
 
     /// <summary>S1F4 · S2F14: 요청한 ID 순서대로 값이 옵니다. 빈 값 &lt;L [0]&gt;은 장비가 모르는 ID.</summary>

@@ -11,9 +11,10 @@ namespace DemoEtcher
     /// DemoEtcher와 IronGEM 사이의 연결 — 장비 프로그램에서 IronGEM.Connector를 쓰는 곳은 이 파일 하나입니다.
     ///   ① 연결: 이벤트 등록 → Initialize → Start
     ///   ② 올리기: SV · DVVAL(SetVariable) · 이벤트(SetEvent) · 알람(SetAlarm · ClearAlarm)
+    ///      EP08: PLC가 주인인 SV(1001)는 올리지 않고 IronGEM에서 읽기만(GetVariable)
     ///   ③ 받기: 호스트의 ECV 변경 요청(GEMReqChangeECV) · 원격 명령 S2F41 · 캐리어 명령 S3F17
     ///          · Process Job S16F11 · Control Job S14F9(GEMUserMsgReceived)
-    /// 번호는 IronStudio에서 만든 번호와 같아야 합니다(docs/ep03.md ~ ep07.md).
+    /// 번호는 IronStudio에서 만든 번호와 같아야 합니다(docs/ep03.md ~ ep08.md).
     /// </summary>
     public sealed class EquipmentGem
     {
@@ -80,6 +81,17 @@ namespace DemoEtcher
 
         /// <summary>IronGEM(gRPC)과 통하는지 — 마지막 SetVariable 결과로 판단합니다.</summary>
         public bool Linked { get; private set; }
+
+        /// <summary>
+        /// EP08: SV 1001 ChamberTemp의 주인이 PLC(IronServer 태그)인지.
+        /// 켜면 장비 프로그램은 1001을 SetVariable로 올리지 않습니다 — 올리면 IronGEM이 받은 PLC 값과 번갈아 덮어써집니다.
+        /// 대신 IronGEM이 들고 있는 1001 값(= PLC 값)을 GetVariable로 읽어 화면에 씁니다.
+        /// </summary>
+        public bool PlcTemperature { get; set; }
+
+        /// <summary>EP08: 1001을 읽은 결과(값이 없으면 null). 같은 결과가 이어지면 다시 알리지 않습니다.</summary>
+        public event Action<string> PlcTemperatureProblem;
+        private string _lastPlcProblem;
 
         /// <summary>호스트가 ECV를 바꾸려 할 때. 반환값이 EAC입니다(0 = 수락).</summary>
         public event Func<int, string, int> EcvChangeRequested;
@@ -165,6 +177,10 @@ namespace DemoEtcher
                 {
                     await SyncSetpointAsync(chamber.Setpoint);
                 }
+                if (Linked && PlcTemperature)
+                {
+                    await ReadPlcTemperatureAsync(chamber);
+                }
             }
             finally
             {
@@ -199,6 +215,36 @@ namespace DemoEtcher
         public Task<int> SetAlarmAsync(int alid, bool set)
             => set ? _proxy.SetAlarmAsync(alid) : _proxy.ClearAlarmAsync(alid);
 
+        /// <summary>
+        /// EP08: IronGEM이 IronServer에서 받아 둔 1001 값을 읽습니다. 장비 프로그램은 PLC와 직접 통신하지 않습니다.
+        /// 값이 비어 있으면 IronGEM이 아직 태그 값을 못 받은 것 — ClientID · Value(태그 이름) · IronServer를 확인합니다.
+        /// </summary>
+        private async Task ReadPlcTemperatureAsync(Chamber chamber)
+        {
+            var (code, value) = await _proxy.GetVariableAsync(SV_ChamberTemp);
+            string problem = null;
+            if (code != IronGEMProxy.SUCCESS)
+            {
+                problem = $"1001 읽기 실패 (코드 {code})";
+            }
+            else if (!double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var temperature))
+            {
+                problem = string.IsNullOrEmpty(value)
+                    ? "IronGEM에 1001 값이 아직 없습니다 — IronStudio ClientID 1 · Value(태그 이름) · IronServer 실행을 확인하세요"
+                    : $"1001 값 '{value}'이 숫자가 아닙니다 — ClientID가 None이면 Value 칸의 글자가 그대로 값이 됩니다";
+            }
+            else
+            {
+                chamber.SetMeasuredTemperature(temperature);
+            }
+
+            if (problem != _lastPlcProblem)
+            {
+                _lastPlcProblem = problem;
+                PlcTemperatureProblem?.Invoke(problem);
+            }
+        }
+
         // 장비 값 → SV. 값은 문자열로 넘기고, 형식(F4 · U1 · U4)은 IronStudio에 정한 대로 IronGEM이 맞춥니다.
         // 새 SV를 올리려면 IronStudio에 VID를 만들고 여기에 한 줄을 더합니다.
         private Task<int> SetChamberValuesAsync(Chamber chamber, IDictionary<int, string> extra = null)
@@ -206,11 +252,14 @@ namespace DemoEtcher
             var inv = CultureInfo.InvariantCulture;
             var values = new Dictionary<int, string>
             {
-                [SV_ChamberTemp] = chamber.Temperature.ToString("0.0", inv),
                 [SV_ChamberPressure] = chamber.Pressure.ToString("0.00", inv),
                 [SV_ProcessState] = chamber.ProcessState.ToString(inv),
                 [SV_ProcessCount] = chamber.ProcessCount.ToString(inv),   // EP05: 새 SV 1004
             };
+            if (!PlcTemperature)
+            {
+                values[SV_ChamberTemp] = chamber.Temperature.ToString("0.0", inv);   // EP08: PLC가 주인이면 올리지 않음
+            }
             if (extra != null)
             {
                 foreach (var kv in extra)
