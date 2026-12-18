@@ -436,7 +436,9 @@ namespace DemoEtcher
             req.AutoStart = Bool(_proxy.GetNextItem()?.Value);             // PRPROCESSSTART
             // 마지막 PRPAUSEEVENT 목록은 읽지 않습니다(이 장비는 PAUSE를 다루지 않음).
 
-            var error = ProcessJobCreateRequested?.Invoke(req) ?? new JobError(JobQueue.ERR_InvalidForCurrentState, "not ready");
+            var error = ProcessJobCreateRequested != null
+                ? ProcessJobCreateRequested(req)
+                : new JobError(JobQueue.ERR_InvalidForCurrentState, "not ready");
             var result = SendS16F12(req.Id, error);
             Logged?.Invoke(error == null
                 ? $"S16F11 Process Job '{req.Id}' → S16F12 ACKA TRUE 보냄 (결과 {result})"
