@@ -57,13 +57,6 @@ namespace DemoEtcher
         public const int CEID_CJExecuting = 3213;        // Control Job → EXECUTING
         public const int CEID_CJCompleted = 3214;        // Control Job → COMPLETED
 
-        /// <summary>
-        /// BOOLEAN 값을 문자열로 넘길 때 쓰는 글자(S16F12 ACKA).
-        /// [확인 필요] IronGEM이 받는 BOOLEAN 문자열 — 리허설에서 S16F12가 S9F7 · 결과 200이면 "1" · "TRUE"로 바꿔 봅니다.
-        /// </summary>
-        public const string BoolTrue = "True";
-        public const string BoolFalse = "False";
-
         // ---- S3F18 CAACK (SEMI E87) ---------------------------------------------
         public const int CAACK_Done = 0;             // 수행했음
         public const int CAACK_InvalidCommand = 1;   // 없는 명령(CARRIERACTION)
@@ -464,7 +457,7 @@ namespace DemoEtcher
                 _proxy.AddItem("PRJOBID", prJobId ?? string.Empty, SecsFormat.ASCII);
                 using (_proxy.BeginListScope())
                 {
-                    _proxy.AddItem("ACKA", error == null ? BoolTrue : BoolFalse, SecsFormat.BOOLEAN);
+                    _proxy.AddItem("ACKA", error == null, SecsFormat.BOOLEAN);
                     AddErrors(error);
                 }
             }
@@ -507,6 +500,12 @@ namespace DemoEtcher
                         for (var j = 0; j < carriers; j++)
                         {
                             req.Carriers.Add(Text(_proxy.GetNextItem()?.Value));
+                        }
+                        break;
+                    case "MtrlOutSpec":                             // <L [n] …> 처리 뒤 내보낼 곳 — 이 장비는 꺼낸 자리로 되돌리므로 빈 목록만 받습니다
+                        if (Count(_proxy.GetNextItem()?.Value) != 0)
+                        {
+                            req.ParseError = new JobError(JobQueue.ERR_InvalidAttributeValue, "MtrlOutSpec not supported");
                         }
                         break;
                     case "ProcessOrderMgmt":                        // <U1> 1 도착 순서 · 2 최적화 · 3 목록 순서
